@@ -16,7 +16,7 @@ import {
 import { Button } from '../components/common/Button';
 import { Badge } from '../components/common/Badge';
 import { Card } from '../components/common/Card';
-import { BloodMap } from '../components/maps/BloodMap';
+import { MapLibreCommandMap } from '../components/maps/MapLibreCommandMap';
 import { appStorage } from '../lib/storage';
 import { BloodGroup, BloodComponent, Organization, BloodStockBatch, BloodRequest } from '../types';
 import { checkClinicalCompatibility } from '../lib/clinicalCompatibility';
@@ -220,16 +220,8 @@ export const FindBloodPage: React.FC = () => {
       {/* Main Content: Map or List View */}
       {viewMode === 'map' ? (
         <div className="space-y-4">
-          <div className="h-[500px] w-full rounded-2xl overflow-hidden border border-slate-200 shadow-md">
-            <BloodMap
-              organizations={organizations}
-              requests={emergencyRequests}
-              center={userCoords || [40.7128, -74.006]}
-              userCoords={userCoords}
-              className="h-full w-full"
-            />
-          </div>
-          <div className="flex items-center justify-between text-xs text-slate-500 px-2">
+          <MapLibreCommandMap className="h-[560px] w-full" defaultShowDonors={false} />
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 px-2">
             <span className="flex items-center gap-2">
               <span className="h-3 w-3 rounded-full bg-[#7c3aed] inline-block" /> Blood Banks (Purple)
               <span className="h-3 w-3 rounded-full bg-[#2563eb] inline-block ml-2" /> Hospitals (Blue)

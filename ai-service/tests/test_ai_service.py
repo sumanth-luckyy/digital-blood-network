@@ -47,6 +47,15 @@ def test_donor_cooldown_eligibility():
     assert eligible is False
     assert days == 5
 
+    # Malformed date must fail closed for manual clinical screening
+    eligible, _, _ = check_donor_interval_eligibility("not-a-date", "Whole Blood")
+    assert eligible is False
+
+    # Future date must also fail closed
+    future_date = (datetime.date.today() + datetime.timedelta(days=5)).strftime("%Y-%m-%d")
+    eligible, _, _ = check_donor_interval_eligibility(future_date, "Whole Blood")
+    assert eligible is False
+
 
 def test_explainable_donor_ranking():
     request = {

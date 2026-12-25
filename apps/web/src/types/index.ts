@@ -118,6 +118,8 @@ export interface BloodRequest {
   district?: string;
   state?: string;
   area?: string;
+  latitude?: number;
+  longitude?: number;
   hospital_room_or_doctor?: string;
   contact_phone: string;
   medical_notes?: string;

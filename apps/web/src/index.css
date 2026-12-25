@@ -1,52 +1,131 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  :root {
+    --bl-bg: #F8FAFC;
+    --bl-surface: #FFFFFF;
+    --bl-surface-muted: #F1F5F9;
+    --bl-border: #E2E8F0;
+    --bl-text: #0F172A;
+    --bl-text-muted: #475569;
+    --bl-emergency: #C62828;
+    --bl-navy: #0F172A;
+  }
+
+  .dark {
+    --bl-bg: #0B1120;
+    --bl-surface: #111827;
+    --bl-surface-muted: #1E293B;
+    --bl-border: #1F2937;
+    --bl-text: #F8FAFC;
+    --bl-text-muted: #94A3B8;
+    --bl-emergency: #EF4444;
+    --bl-navy: #0F172A;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    font-family: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+
   body {
-    background-color: #F8FAFC;
-    color: #0F172A;
-    font-family: 'Inter', system-ui, sans-serif;
+    background-color: var(--bl-bg);
+    color: var(--bl-text);
+  }
+
+  h1, h2, h3, h4 {
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #DC2626;
+    outline-offset: 2px;
   }
 }
 
-/* Custom Scrollbar for dashboards & tables */
+/* Custom Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #F1F5F9;
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #CBD5E1;
+  background: #94A3B8;
   border-radius: 9999px;
 }
+.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+}
 ::-webkit-scrollbar-thumb:hover {
-  background: #94A3B8;
+  background: #64748B;
 }
 
-/* Glass & Card Utilities */
-.glass-panel {
-  background: rgba(255, 255, 255, 0.95);
-  backdrop-filter: blur(8px);
-  border: 1px solid rgba(226, 232, 240, 0.8);
-}
-
-.elevation-card {
-  background-color: #FFFFFF;
-  border: 1px solid #E2E8F0;
+/* Operational Surface Utilities */
+.ops-panel {
+  background-color: var(--bl-surface);
+  border: 1px solid var(--bl-border);
   border-radius: 0.75rem;
-  box-shadow: 0 1px 3px 0 rgba(15, 23, 42, 0.04), 0 1px 2px -1px rgba(15, 23, 42, 0.03);
-  transition: all 0.2s ease-in-out;
 }
 
-.elevation-card:hover {
-  box-shadow: 0 4px 6px -1px rgba(15, 23, 42, 0.07), 0 2px 4px -2px rgba(15, 23, 42, 0.05);
+.ops-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+  background-size: 32px 32px;
 }
 
-/* Leaflet map container styling */
-.leaflet-container {
-  width: 100%;
-  height: 100%;
-  border-radius: 0.75rem;
-  z-index: 10;
+/* MapLibre GL tweaks */
+.maplibregl-map {
+  font-family: 'Inter', system-ui, sans-serif !important;
+}
+
+.maplibregl-ctrl-group {
+  border-radius: 0.625rem !important;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.35) !important;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14) !important;
+}
+
+.dark .maplibregl-ctrl-group {
+  background: #111827 !important;
+  border-color: #334155 !important;
+}
+
+.dark .maplibregl-ctrl-group button {
+  background-color: #111827 !important;
+  color: #E2E8F0 !important;
+}
+
+.dark .maplibregl-ctrl-group button:hover {
+  background-color: #1E293B !important;
+}
+
+.dark .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+  filter: invert(0.9);
+}
+
+.maplibregl-ctrl-attrib {
+  font-size: 10px !important;
+  border-radius: 0.375rem 0 0 0 !important;
+}
+
+.dark .maplibregl-ctrl-attrib {
+  background: rgba(15, 23, 42, 0.85) !important;
+  color: #94A3B8 !important;
+}
+
+.dark .maplibregl-ctrl-attrib a {
+  color: #CBD5E1 !important;
+}
+
+@keyframes ops-pulse {
+  0%, 100% { transform: scale(1); opacity: 0.7; }
+  50% { transform: scale(1.75); opacity: 0; }
+}
+
+.ops-marker-pulse {
+  animation: ops-pulse 1.8s ease-out infinite;
 }

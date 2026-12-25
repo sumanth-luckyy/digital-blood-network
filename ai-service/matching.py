@@ -68,9 +68,12 @@ def check_donor_interval_eligibility(last_donation_date_str: str | None, compone
     try:
         last_date = datetime.strptime(last_donation_date_str, "%Y-%m-%d").date()
     except Exception:
-        return True, 999, "Eligibility date parsing skipped; subject to clinical screening"
+        # Fail closed on malformed dates so donors are screened manually before eligibility
+        return False, -1, "Invalid last donation date format; manual clinical screening required"
 
     days_since = (date.today() - last_date).days
+    if days_since < 0:
+        return False, days_since, "Last donation date is in the future; manual clinical screening required"
     required_interval = MIN_DONATION_INTERVAL_DAYS.get(component, 56)
 
     if days_since >= required_interval:

@@ -2,6 +2,7 @@
 Provides explainable donor matching and blood demand forecasting.
 """
 
+import os
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -24,12 +25,16 @@ app = FastAPI(
     version="1.0.0"
 )
 
+_raw_origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+_allowed_origins = [origin.strip() for origin in _raw_origins.split(",") if origin.strip()]
+_allow_credentials = "*" not in _allowed_origins
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_allowed_origins,
+    allow_credentials=_allow_credentials,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-AI-Service-Key"],
 )
 
 
@@ -114,8 +119,59 @@ def forecast_demand(payload: ForecastRequest):
             current_available_stock=payload.current_available_stock
         )
         return {"success": True, "data": result}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+class RegionalInventoryItem(BaseModel):
+    city: str
+    blood_group: str
+    units_available: int = Field(ge=0)
+    units_requested: int = Field(default=0, ge=0)
+
+
+class RegionalRiskRequest(BaseModel):
+    items: List[RegionalInventoryItem]
+
+
+@app.post("/api/v1/intelligence/regional-risk")
+def regional_shortage_risk(payload: RegionalRiskRequest):
+    """Aggregate supply vs. demand by city and blood group to flag shortage risks."""
+    buckets: Dict[tuple, Dict[str, Any]] = {}
+    for item in payload.items:
+        key = (item.city.strip(), item.blood_group.strip())
+        if key not in buckets:
+            buckets[key] = {
+                "city": key[0],
+                "blood_group": key[1],
+                "units_available": 0,
+                "units_requested": 0,
+            }
+        buckets[key]["units_available"] += item.units_available
+        buckets[key]["units_requested"] += item.units_requested
+
+    results = []
+    for data in buckets.values():
+        gap = data["units_available"] - data["units_requested"]
+        if gap < 0 or data["units_available"] <= 2:
+            risk = "critical"
+        elif data["units_available"] <= 5 or gap <= 2:
+            risk = "moderate"
+        else:
+            risk = "low"
+        results.append({**data, "net_gap": gap, "risk_level": risk})
+
+    risk_order = {"critical": 0, "moderate": 1, "low": 2}
+    results.sort(key=lambda r: (risk_order[r["risk_level"]], r["net_gap"]))
+    return {
+        "success": True,
+        "regions_evaluated": len(results),
+        "critical_count": sum(1 for r in results if r["risk_level"] == "critical"),
+        "risk_matrix": results,
+        "disclaimer": "Aggregated operational risk indicator only; no personal donor data included.",
+    }
 
 
 @app.get("/api/v1/clinical/compatibility-check")

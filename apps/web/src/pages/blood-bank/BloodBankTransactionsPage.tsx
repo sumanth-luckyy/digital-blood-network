@@ -1,11 +1,18 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { FileText, ArrowRight, ArrowDownLeft, ArrowUpRight, Lock, CheckCircle2 } from 'lucide-react';
 import { Card } from '../../components/common/Card';
 import { Badge } from '../../components/common/Badge';
 import { appStorage } from '../../lib/storage';
+import { subscribeToDataChanges } from '../../lib/dataService';
 
 export const BloodBankTransactionsPage: React.FC = () => {
-  const transactions = appStorage.getTransactions();
+  const [transactions, setTransactions] = useState(() => appStorage.getTransactions());
+
+  useEffect(() => {
+    return subscribeToDataChanges(() => {
+      setTransactions(appStorage.getTransactions());
+    });
+  }, []);
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
@@ -14,7 +21,7 @@ export const BloodBankTransactionsPage: React.FC = () => {
           Blood Stock Transaction Audit Ledger
         </h1>
         <p className="text-xs text-slate-500 mt-1">
-          Cryptographically auditable transaction history for every unit received, reserved, released, or issued across all facilities.
+          Auditable transaction history for every unit received, reserved, released, or issued across all facilities.
         </p>
       </div>
 

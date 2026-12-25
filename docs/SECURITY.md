@@ -7,8 +7,7 @@
 - Software eligibility calculations reflect minimum biological intervals (e.g. 56 days for Whole Blood) but do not replace on-site screening by licensed medical professionals.
 
 ### 2. Donor Geographic Privacy
-- **No Exact Home Address Exposure**: Donors consent to approximate geographic search radiuses (e.g. 15–25 km). Public feeds or maps never pinpoint individual donor residences.
-- Public search maps display only verified institutional facilities (hospitals and blood banks).
+- **No Exact Home Address Exposure**: Donors consent to approximate geographic search radiuses (e.g. 15–25 km). Exact home coordinates are never exposed to anonymous callers via RLS, and map views apply approximate location jitter for opted-in donors.
 
 ### 3. Verification Safeguards
 - Public users cannot self-assign administrator privileges or self-verify healthcare organizations.

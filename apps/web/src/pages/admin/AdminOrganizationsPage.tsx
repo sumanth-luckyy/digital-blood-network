@@ -5,9 +5,12 @@ import { Card } from '../../components/common/Card';
 import { Badge } from '../../components/common/Badge';
 import { Modal } from '../../components/common/Modal';
 import { appStorage } from '../../lib/storage';
+import { dataService } from '../../lib/dataService';
+import { useAuth } from '../../context/AuthContext';
 import { Organization, VerificationStatus } from '../../types';
 
 export const AdminOrganizationsPage: React.FC = () => {
+  const { user } = useAuth();
   const [organizations, setOrganizations] = useState<Organization[]>(() => {
     return appStorage.getOrganizations();
   });
@@ -29,40 +32,16 @@ export const AdminOrganizationsPage: React.FC = () => {
     setModalOpen(true);
   };
 
-  const handleCommitReview = () => {
+  const handleCommitReview = async () => {
     if (!selectedOrg) return;
 
-    const updated = organizations.map((o) =>
-      o.id === selectedOrg.id
-        ? {
-            ...o,
-            verification_status: reviewAction,
-            verified_at: reviewAction === 'verified' ? new Date().toISOString() : undefined,
-            rejection_reason: reviewAction !== 'verified' ? reviewReason : undefined,
-            is_public_directory: reviewAction === 'verified',
-          }
-        : o
+    await dataService.updateOrganizationVerification(
+      selectedOrg.id,
+      reviewAction,
+      reviewReason,
+      user?.full_name || 'Platform Admin'
     );
-
-    appStorage.setOrganizations(updated);
-    setOrganizations(updated);
-
-    // Record audit log
-    const logs = appStorage.getAuditLogs();
-    logs.unshift({
-      id: `audit-${Date.now()}`,
-      actor_name: 'Dr. Sarah Mitchell (Platform Admin)',
-      action: `ORGANIZATION_${reviewAction.toUpperCase()}`,
-      resource_type: 'organization',
-      resource_id: selectedOrg.id,
-      details: {
-        organization_name: selectedOrg.name,
-        license_number: selectedOrg.license_number,
-        reason: reviewReason,
-      },
-      created_at: new Date().toISOString(),
-    });
-    appStorage.setAuditLogs(logs);
+    setOrganizations(dataService.getOrganizations());
 
     setModalOpen(false);
     setBannerMsg(`Organization "${selectedOrg.name}" marked as ${reviewAction.toUpperCase()}.`);

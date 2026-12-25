@@ -10,6 +10,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
 import { appStorage } from '../../lib/storage';
 import { dataService } from '../../lib/dataService';
+import { findIndianCityCoords } from '../../lib/indianGeoData';
 import { BloodGroup, BloodComponent, UrgencyLevel, BloodRequest } from '../../types';
 
 const requestSchema = z.object({
@@ -55,15 +56,16 @@ export const NewRequestPage: React.FC = () => {
       bloodComponent: 'Whole Blood',
       unitsNeeded: 2,
       urgency: 'high',
-      hospitalId: organizations[0]?.id || 'org-hosp-1',
-      city: 'New York',
+      hospitalId: organizations[0]?.id || 'org-nims-hyd',
+      city: organizations[0]?.city || 'Hyderabad',
       neededBy: new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 16),
-      contactPhone: user?.phone || '+1-555-0104',
+      contactPhone: user?.phone || '+91-98480-00000',
     },
   });
 
   const onSubmit = async (data: RequestFormData) => {
     const selectedOrg = organizations.find((o) => o.id === data.hospitalId);
+    const cityCoords = findIndianCityCoords(data.city);
     const newId = `req-${Date.now()}`;
     const newCode = `REQ-2026-${Math.floor(100 + Math.random() * 900)}`;
 
@@ -73,7 +75,7 @@ export const NewRequestPage: React.FC = () => {
       requester_id: user?.id || 'user-patient',
       patient_name: data.patientName,
       hospital_id: data.hospitalId,
-      hospital_name: selectedOrg?.name || 'City Central Trauma Hospital',
+      hospital_name: selectedOrg?.name || 'Verified Hospital',
       blood_group: data.bloodGroup,
       blood_component: data.bloodComponent,
       units_needed: data.unitsNeeded,
@@ -81,7 +83,9 @@ export const NewRequestPage: React.FC = () => {
       urgency: data.urgency,
       needed_by: data.neededBy,
       city: data.city,
-      area: data.area || 'Manhattan',
+      area: data.area || selectedOrg?.city || '',
+      latitude: selectedOrg?.latitude ?? (cityCoords ? cityCoords[0] : undefined),
+      longitude: selectedOrg?.longitude ?? (cityCoords ? cityCoords[1] : undefined),
       hospital_room_or_doctor: data.hospitalRoomOrDoctor,
       contact_phone: data.contactPhone,
       medical_notes: data.medicalNotes,
@@ -282,7 +286,7 @@ export const NewRequestPage: React.FC = () => {
                 <input
                   type="text"
                   {...register('city')}
-                  placeholder="New York"
+                  placeholder="Hyderabad"
                   className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2 text-xs sm:text-sm text-slate-900 focus:ring-2 focus:ring-[#C62828]"
                 />
               </div>

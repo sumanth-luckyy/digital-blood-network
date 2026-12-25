@@ -12,7 +12,7 @@ interface ProtectedRouteProps {
 }
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles }) => {
-  const { user, role, isLoading, switchDemoRole } = useAuth();
+  const { user, role, isDemoMode, isLoading, switchDemoRole } = useAuth();
   const location = useLocation();
 
   if (isLoading) {
@@ -48,7 +48,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowe
           </div>
 
           <div className="space-y-2 pt-2">
-            {allowedRoles[0] && (
+            {isDemoMode && allowedRoles[0] && (
               <Button
                 size="sm"
                 className="w-full font-bold"

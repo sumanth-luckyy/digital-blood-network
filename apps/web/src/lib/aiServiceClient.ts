@@ -1,5 +1,5 @@
 import { BloodGroup, BloodComponent, DemandForecastResult, DonorMatch, BloodRequest, DonorProfile } from '../types';
-import { rankCandidateDonorsLocally } from './clinicalCompatibility';
+import { rankCandidateDonorsLocally, resolveRequestCoords } from './clinicalCompatibility';
 
 const AI_SERVICE_BASE = 
   import.meta.env.VITE_AI_SERVICE_URL !== undefined && import.meta.env.VITE_AI_SERVICE_URL !== ''
@@ -24,6 +24,7 @@ export async function requestDonorRanking(
   donors: DonorProfile[]
 ): Promise<{ success: boolean; matches: DonorMatch[]; source: 'python-fastapi' | 'local-engine' }> {
   try {
+    const reqCoords = resolveRequestCoords(request);
     const res = await fetch(`${AI_SERVICE_BASE}/api/v1/matching/rank-donors`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -34,8 +35,8 @@ export async function requestDonorRanking(
           units_needed: request.units_needed,
           urgency: request.urgency,
           city: request.city,
-          latitude: 40.7128,
-          longitude: -74.0060,
+          latitude: reqCoords ? reqCoords[0] : undefined,
+          longitude: reqCoords ? reqCoords[1] : undefined,
         },
         donors: donors.map((d) => ({
           id: d.id,
@@ -168,16 +169,96 @@ export async function requestDemandForecast(
     blood_group: bloodGroup,
     blood_component: bloodComponent,
     forecast_horizon_days: horizonDays,
-    model_version: 'Ridge-TimeSeries-LocalFallback-v1.2',
-    model_mae: 0.84,
-    baseline_rolling_mae: 1.15,
-    performance_improvement_pct: 26.9,
+    model_version: 'Heuristic-LocalFallback-v1.0',
+    model_mae: 0,
+    baseline_rolling_mae: 0,
+    performance_improvement_pct: 0,
     total_projected_demand: Math.round(totalProjected * 10) / 10,
     current_available_stock: currentStock,
     stock_gap: stockGap,
     shortage_risk: shortageRisk,
     shortage_warning: shortageWarning,
     forecast_points: forecastPoints,
-    disclaimer: 'Probabilistic forecast using historical demand trend baselines. Clinical emergency reserves must be maintained at all times.',
+    disclaimer: 'AI service offline: showing deterministic local heuristic baseline (no live MAE evaluation). Clinical emergency reserves must be maintained at all times.',
+  };
+}
+
+export interface RegionalRiskInputItem {
+  city: string;
+  blood_group: BloodGroup;
+  units_available: number;
+  units_requested: number;
+}
+
+export interface RegionalRiskRow extends RegionalRiskInputItem {
+  net_gap: number;
+  risk_level: 'critical' | 'moderate' | 'low';
+}
+
+export interface RegionalRiskResponse {
+  source: 'python-fastapi' | 'local-fallback';
+  critical_count: number;
+  regions_evaluated: number;
+  risk_matrix: RegionalRiskRow[];
+}
+
+export async function requestRegionalShortageRisk(
+  items: RegionalRiskInputItem[]
+): Promise<RegionalRiskResponse> {
+  try {
+    const res = await fetch(`${AI_SERVICE_BASE}/api/v1/intelligence/regional-risk`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.success && Array.isArray(json.risk_matrix)) {
+        return {
+          source: 'python-fastapi',
+          critical_count: json.critical_count ?? 0,
+          regions_evaluated: json.regions_evaluated ?? json.risk_matrix.length,
+          risk_matrix: json.risk_matrix,
+        };
+      }
+    }
+  } catch {
+    // Fall back to deterministic local aggregation
+  }
+
+  const buckets = new Map<string, RegionalRiskInputItem>();
+  for (const item of items) {
+    const key = `${item.city.trim()}||${item.blood_group}`;
+    const existing = buckets.get(key) || {
+      city: item.city.trim(),
+      blood_group: item.blood_group,
+      units_available: 0,
+      units_requested: 0,
+    };
+    existing.units_available += item.units_available;
+    existing.units_requested += item.units_requested;
+    buckets.set(key, existing);
+  }
+
+  const rows: RegionalRiskRow[] = Array.from(buckets.values()).map((d) => {
+    const net_gap = d.units_available - d.units_requested;
+    const risk_level: RegionalRiskRow['risk_level'] =
+      net_gap < 0 || d.units_available <= 2
+        ? 'critical'
+        : d.units_available <= 5 || net_gap <= 2
+        ? 'moderate'
+        : 'low';
+    return { ...d, net_gap, risk_level };
+  });
+
+  const order = { critical: 0, moderate: 1, low: 2 };
+  rows.sort((a, b) => order[a.risk_level] - order[b.risk_level] || a.net_gap - b.net_gap);
+
+  return {
+    source: 'local-fallback',
+    critical_count: rows.filter((r) => r.risk_level === 'critical').length,
+    regions_evaluated: rows.length,
+    risk_matrix: rows,
   };
 }

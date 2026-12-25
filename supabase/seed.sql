@@ -153,12 +153,12 @@ ON CONFLICT (organization_id, batch_number) DO UPDATE SET
   units_reserved = EXCLUDED.units_reserved,
   last_updated = now();
 
--- 7. DONOR MATCHES (Transparent scoring: 50% Proximity, 30% Availability, 20% Response Suitability)
+-- 7. DONOR MATCHES (Transparent scoring: Compatibility 40%, Proximity 30%, Interval Eligibility 20%, History 10%)
 INSERT INTO public.donor_matches (id, request_id, donor_id, match_score, match_reasons, distance_km, outreach_status, outreach_batch, sent_at)
 VALUES
   (
     '40000000-0000-0000-0000-000000000001', '30000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000001',
-    97.50, '[{"factor": "Proximity (50% max)", "points": 48.5, "max": 50, "details": "~2.1 km from NIMS Punjagutta"}, {"factor": "Availability (30% max)", "points": 30.0, "max": 30, "details": "Active for emergency outreach"}, {"factor": "Response Suitability (20% max)", "points": 19.0, "max": 20, "details": "12 successful verified donations completed"}]'::jsonb,
+    97.50, '[{"factor": "Clinical Compatibility", "points": 40.0, "max": 40, "details": "Exact blood group match (O-)"}, {"factor": "Proximity", "points": 27.5, "max": 30, "details": "~2.1 km from NIMS Punjagutta"}, {"factor": "Interval Eligibility", "points": 20.0, "max": 20, "details": "Passed cooldown threshold"}, {"factor": "History & Experience", "points": 10.0, "max": 10, "details": "12 successful verified donations completed"}]'::jsonb,
     2.10, 'sent', 1, now() - INTERVAL '40 minutes'
   )
 ON CONFLICT (id) DO UPDATE SET

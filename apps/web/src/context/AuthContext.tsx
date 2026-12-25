@@ -23,9 +23,12 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(() => {
+    if (isSupabaseConfigured) {
+      return null;
+    }
     const savedUserId = localStorage.getItem('bloodlink_active_user_id') || 'user-donor';
     const profiles = appStorage.getProfiles();
-    return profiles.find((p) => p.id === savedUserId) || profiles[3]; // Default to Donor Marcus Chen
+    return profiles.find((p) => p.id === savedUserId) || profiles[3] || null;
   });
 
   const [donorProfile, setDonorProfile] = useState<DonorProfile | null>(null);
@@ -35,8 +38,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshDonorProfile = () => {
     if (user?.role === 'donor') {
       const donors = appStorage.getDonors();
-      const current = donors.find((d) => d.user_id === user.id) || donors[0];
-      setDonorProfile(current || null);
+      const current = donors.find((d) => d.user_id === user.id) || null;
+      setDonorProfile(current);
     } else {
       setDonorProfile(null);
     }
@@ -86,6 +89,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [user]);
 
   const switchDemoRole = (targetRole: UserRole) => {
+    if (isSupabaseConfigured) {
+      console.warn('Demo role switching is disabled when connected to Supabase.');
+      return;
+    }
     const profiles = appStorage.getProfiles();
     const matched = profiles.find((p) => p.role === targetRole) || profiles[0];
     localStorage.setItem('bloodlink_active_user_id', matched.id);
@@ -96,41 +103,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsLoading(true);
     try {
       if (isSupabaseConfigured) {
-        try {
-          const { data, error } = await supabase.auth.signInWithPassword({
-            email,
-            password,
-          });
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
 
-          if (!error && data?.user) {
-            const { data: dbProfile } = await supabase
-              .from('profiles')
-              .select('*')
-              .eq('id', data.user.id)
-              .maybeSingle();
-
-            if (dbProfile) {
-              const mapped: UserProfile = {
-                id: dbProfile.id,
-                email: dbProfile.email,
-                full_name: dbProfile.full_name,
-                phone: dbProfile.phone,
-                role: dbProfile.role,
-                is_active: dbProfile.is_active,
-                created_at: dbProfile.created_at,
-              };
-              localStorage.setItem('bloodlink_active_user_id', mapped.id);
-              setUser(mapped);
-              await dataService.syncFromSupabase();
-              return true;
-            }
-          }
-        } catch (err: any) {
-          console.warn('Supabase sign-in fallback to local profiles:', err.message);
+        if (error || !data?.user) {
+          console.warn('Supabase sign-in failed:', error?.message);
+          return false;
         }
+
+        const { data: dbProfile } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', data.user.id)
+          .maybeSingle();
+
+        if (!dbProfile) {
+          return false;
+        }
+
+        const mapped: UserProfile = {
+          id: dbProfile.id,
+          email: dbProfile.email,
+          full_name: dbProfile.full_name,
+          phone: dbProfile.phone,
+          role: dbProfile.role,
+          is_active: dbProfile.is_active,
+          created_at: dbProfile.created_at,
+        };
+        localStorage.setItem('bloodlink_active_user_id', mapped.id);
+        setUser(mapped);
+        await dataService.syncFromSupabase();
+        return true;
       }
 
-      // Local / Demo Account Matching Fallback
+      // Local / Demo Account Matching Fallback (only when Supabase is NOT configured)
       const profiles = appStorage.getProfiles();
       let matched = profiles.find((p) => p.email.toLowerCase() === email.toLowerCase());
 
@@ -139,7 +147,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (!matched) {
-        matched = profiles[3]; // default donor
+        matched = profiles[3]; // default demo donor
       }
 
       localStorage.setItem('bloodlink_active_user_id', matched.id);
@@ -160,43 +168,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsLoading(true);
     try {
       let createdUserId = `user-${Date.now()}`;
+      const safeSignupRole: UserRole =
+        isSupabaseConfigured && role !== 'donor' && role !== 'patient' ? 'donor' : role;
 
       if (isSupabaseConfigured) {
-        try {
-          const { data, error } = await supabase.auth.signUp({
-            email,
-            password,
-            options: {
-              data: {
-                full_name: name,
-                role,
-                blood_group: bloodGroup,
-              },
-            },
-          });
-
-          if (!error && data.user) {
-            createdUserId = data.user.id;
-            await supabase.from('profiles').upsert({
-              id: createdUserId,
-              email,
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            data: {
               full_name: name,
-              role,
-              is_active: true,
-            });
+              role: safeSignupRole,
+              blood_group: bloodGroup,
+            },
+          },
+        });
 
-            if (role === 'donor') {
-              await supabase.from('donor_profiles').upsert({
-                user_id: createdUserId,
-                blood_group: bloodGroup || 'O+',
-                city: 'New York',
-                travel_radius_km: 25,
-                is_available: true,
-              });
-            }
-          }
-        } catch (err) {
-          console.warn('Supabase sign-up fallback to local profile store:', err);
+        if (error || !data.user) {
+          console.warn('Supabase sign-up failed:', error?.message);
+          return false;
+        }
+
+        createdUserId = data.user.id;
+        await supabase.from('profiles').upsert({
+          id: createdUserId,
+          email,
+          full_name: name,
+          role: safeSignupRole,
+          is_active: true,
+        });
+
+        if (safeSignupRole === 'donor') {
+          await supabase.from('donor_profiles').upsert({
+            user_id: createdUserId,
+            blood_group: bloodGroup || 'O+',
+            city: 'Hyderabad',
+            travel_radius_km: 25,
+            is_available: true,
+          });
         }
       }
 
@@ -204,7 +213,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         id: createdUserId,
         email,
         full_name: name,
-        role,
+        role: safeSignupRole,
         is_active: true,
         created_at: new Date().toISOString(),
       };
@@ -213,17 +222,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       profiles.push(newProfile);
       appStorage.setProfiles(profiles);
 
-      if (role === 'donor') {
+      if (safeSignupRole === 'donor') {
         const donors = appStorage.getDonors();
         const newDonor: DonorProfile = {
           id: `donor-${Date.now()}`,
           user_id: createdUserId,
           donor_name: name,
           blood_group: (bloodGroup as any) || 'O+',
-          city: 'New York',
-          area: 'Midtown',
-          latitude: 40.758,
-          longitude: -73.9855,
+          city: 'Hyderabad',
+          area: 'Banjara Hills',
+          latitude: 17.418,
+          longitude: 78.435,
           travel_radius_km: 25,
           is_available: true,
           consent_emergency_alerts: true,
@@ -249,8 +258,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       supabase.auth.signOut().catch(console.error);
     }
     localStorage.removeItem('bloodlink_active_user_id');
-    const profiles = appStorage.getProfiles();
-    setUser(profiles[3]); // Marcus Chen (donor)
+    setUser(null);
+    setDonorProfile(null);
   };
 
   const updateDonorAvailability = async (isAvailable: boolean) => {

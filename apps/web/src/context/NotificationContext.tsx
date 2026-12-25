@@ -1,6 +1,7 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { NotificationItem, NotificationType } from '../types';
 import { appStorage } from '../lib/storage';
+import { subscribeToDataChanges } from '../lib/dataService';
 import { useAuth } from './AuthContext';
 
 interface NotificationContextType {
@@ -21,17 +22,10 @@ interface NotificationContextType {
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
 
 export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  let user: any = null;
-  try {
-    // eslint-disable-next-line react-hooks/rules-of-hooks
-    const auth = useAuth();
-    user = auth?.user;
-  } catch {
-    user = null;
-  }
+  const { user } = useAuth();
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
-  useEffect(() => {
+  const refreshNotifications = useCallback(() => {
     const all = appStorage.getNotifications();
     if (user) {
       const userNotifs = all.filter((n) => n.user_id === user.id || user.role === 'admin');
@@ -40,6 +34,14 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setNotifications([]);
     }
   }, [user]);
+
+  useEffect(() => {
+    refreshNotifications();
+  }, [refreshNotifications]);
+
+  useEffect(() => {
+    return subscribeToDataChanges(refreshNotifications);
+  }, [refreshNotifications]);
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
@@ -68,7 +70,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   ) => {
     const all = appStorage.getNotifications();
     const newNotif: NotificationItem = {
-      id: `notif-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       user_id: userId,
       type,
       title,

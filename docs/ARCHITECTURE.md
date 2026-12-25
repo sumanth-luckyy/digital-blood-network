@@ -40,7 +40,7 @@
 - **PostgreSQL 15+** with version-controlled migrations:
   - `profiles`, `donor_profiles`, `organizations`, `organization_members`
   - `blood_requests`, `blood_request_events`, `donor_matches`
-  - `blood_stock_batches`, `blood_stock_transactions`, `donations`
+  - `blood_stock`, `blood_stock_transactions`, `donations`
   - `notifications`, `demand_forecasts`, `audit_logs`, `support_reports`
 - **Atomic Concurrency Protection**:
   - `reserve_stock_atomic`: Locks batch row with `FOR UPDATE` to guarantee zero negative inventory and double-allocation.

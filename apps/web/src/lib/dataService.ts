@@ -1,21 +1,21 @@
 import { supabase, isSupabaseConfigured as rawConfigured } from './supabase';
 import { appStorage } from './storage';
-
-const isSupabaseConfigured = rawConfigured && import.meta.env.MODE !== 'test';
 import {
   BloodRequest,
   DonorMatch,
   BloodStockBatch,
+  BloodStockTransaction,
   NotificationItem,
   AuditLogItem,
   DonorProfile,
   Organization,
-  UserProfile,
-  UserRole,
-  BloodGroup,
+  VerificationStatus,
 } from '../types';
-import { rankCandidateDonorsLocally } from './clinicalCompatibility';
 import { requestDonorRanking } from './aiServiceClient';
+
+const isSupabaseConfigured = rawConfigured && import.meta.env.MODE !== 'test';
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (value?: string): value is string => Boolean(value && UUID_REGEX.test(value));
 
 /**
  * Event emitter for real-time reactivity across components
@@ -97,7 +97,7 @@ export const dataService = {
         .select('*')
         .order('created_at', { ascending: false });
 
-      if (!reqErr && requests && requests.length > 0) {
+      if (!reqErr && requests) {
         appStorage.setRequests(requests as BloodRequest[]);
       }
 
@@ -107,8 +107,7 @@ export const dataService = {
         .select('*')
         .order('last_updated', { ascending: false });
 
-      if (!stockErr && stock && stock.length > 0) {
-        // Map database fields to frontend interface if needed
+      if (!stockErr && stock) {
         const mappedStock: BloodStockBatch[] = stock.map((s: any) => ({
           id: s.id,
           organization_id: s.organization_id,
@@ -135,7 +134,7 @@ export const dataService = {
         .select('*')
         .order('created_at', { ascending: false });
 
-      if (!matchErr && matches && matches.length > 0) {
+      if (!matchErr && matches) {
         appStorage.setMatches(matches as DonorMatch[]);
       }
 
@@ -145,7 +144,7 @@ export const dataService = {
         .select('*')
         .order('created_at', { ascending: false });
 
-      if (!notifErr && notifs && notifs.length > 0) {
+      if (!notifErr && notifs) {
         appStorage.setNotifications(notifs as NotificationItem[]);
       }
 
@@ -155,10 +154,10 @@ export const dataService = {
         .select('*')
         .order('created_at', { ascending: false });
 
-      if (!logErr && logs && logs.length > 0) {
+      if (!logErr && logs) {
         const mappedLogs: AuditLogItem[] = logs.map((l: any) => ({
           id: l.id,
-          actor_name: l.actor_id || 'System User',
+          actor_name: l.details?.actor_name || l.actor_id || 'System User',
           action: l.action,
           resource_type: l.resource_type,
           resource_id: l.resource_id,
@@ -173,7 +172,7 @@ export const dataService = {
         .from('organizations')
         .select('*');
 
-      if (!orgErr && orgs && orgs.length > 0) {
+      if (!orgErr && orgs) {
         appStorage.setOrganizations(orgs as Organization[]);
       }
 
@@ -182,11 +181,11 @@ export const dataService = {
         .from('donor_profiles')
         .select('*');
 
-      if (!donorErr && donors && donors.length > 0) {
+      if (!donorErr && donors) {
         const mappedDonors: DonorProfile[] = donors.map((d: any) => ({
           id: d.id,
           user_id: d.user_id,
-          donor_name: d.donor_name || 'Consented Donor',
+          donor_name: 'Consented Donor',
           blood_group: d.blood_group,
           date_of_birth: d.date_of_birth,
           gender: d.gender,
@@ -228,36 +227,47 @@ export const dataService = {
     const updated = [newReq, ...existing];
     appStorage.setRequests(updated);
 
-    // 2. Persist to Supabase if configured
-    if (isSupabaseConfigured) {
+    // 2. Persist to Supabase if configured and IDs are valid UUIDs
+    let persistedRequestId = newReq.id;
+    if (isSupabaseConfigured && isUuid(newReq.requester_id)) {
       try {
-        await supabase.from('blood_requests').insert({
-          id: newReq.id.includes('-') && newReq.id.length === 36 ? newReq.id : undefined,
-          request_code: newReq.request_code,
-          requester_id: newReq.requester_id.includes('-') && newReq.requester_id.length === 36 ? newReq.requester_id : '00000000-0000-0000-0000-000000000005',
-          patient_name: newReq.patient_name,
-          hospital_id: newReq.hospital_id?.includes('-') && newReq.hospital_id.length === 36 ? newReq.hospital_id : '10000000-0000-0000-0000-000000000001',
-          hospital_name: newReq.hospital_name,
-          blood_group: newReq.blood_group,
-          blood_component: newReq.blood_component,
-          units_needed: newReq.units_needed,
-          units_fulfilled: 0,
-          urgency: newReq.urgency,
-          needed_by: newReq.needed_by,
-          city: newReq.city,
-          area: newReq.area,
-          hospital_room_or_doctor: newReq.hospital_room_or_doctor,
-          contact_phone: newReq.contact_phone,
-          medical_notes: newReq.medical_notes,
-          verification_status: 'pending',
-          status: 'submitted',
-        });
+        const { data: insertedReq } = await supabase
+          .from('blood_requests')
+          .insert({
+            id: isUuid(newReq.id) ? newReq.id : undefined,
+            request_code: newReq.request_code,
+            requester_id: newReq.requester_id,
+            patient_name: newReq.patient_name,
+            hospital_id: isUuid(newReq.hospital_id) ? newReq.hospital_id : null,
+            hospital_name: newReq.hospital_name,
+            blood_group: newReq.blood_group,
+            blood_component: newReq.blood_component,
+            units_needed: newReq.units_needed,
+            units_fulfilled: 0,
+            urgency: newReq.urgency,
+            needed_by: newReq.needed_by,
+            city: newReq.city,
+            area: newReq.area,
+            latitude: newReq.latitude ?? null,
+            longitude: newReq.longitude ?? null,
+            hospital_room_or_doctor: newReq.hospital_room_or_doctor,
+            contact_phone: newReq.contact_phone,
+            medical_notes: newReq.medical_notes,
+            verification_status: 'pending',
+            status: 'submitted',
+          })
+          .select('id')
+          .maybeSingle();
+
+        if (insertedReq?.id) {
+          persistedRequestId = insertedReq.id;
+        }
       } catch (err) {
         console.warn('Supabase request insert fallback:', err);
       }
     }
 
-    // 3. Automatically trigger Smart Donor Matching Prototype
+    // 3. Automatically trigger Smart Donor Matching
     const donors = appStorage.getDonors();
     try {
       const matchResult = await requestDonorRanking(newReq, donors);
@@ -266,17 +276,24 @@ export const dataService = {
         const mergedMatches = [...matchResult.matches, ...existingMatches.filter((m) => m.request_id !== newReq.id)];
         appStorage.setMatches(mergedMatches);
 
-        if (isSupabaseConfigured) {
+        if (isSupabaseConfigured && isUuid(persistedRequestId)) {
           try {
-            const rowsToInsert = matchResult.matches.slice(0, 5).map((m) => ({
-              request_id: newReq.id.includes('-') && newReq.id.length === 36 ? newReq.id : '30000000-0000-0000-0000-000000000001',
-              donor_id: '20000000-0000-0000-0000-000000000001',
-              match_score: m.match_score,
-              match_reasons: m.match_reasons,
-              distance_km: m.distance_km || 2.5,
-              outreach_status: 'queued',
-            }));
-            await supabase.from('donor_matches').insert(rowsToInsert);
+            const rowsToInsert = matchResult.matches
+              .slice(0, 5)
+              .filter((m) => isUuid(m.donor_id))
+              .map((m) => ({
+                request_id: persistedRequestId,
+                donor_id: m.donor_id,
+                match_score: m.match_score,
+                match_reasons: m.match_reasons,
+                distance_km: m.distance_km ?? null,
+                outreach_status: 'queued',
+              }));
+            if (rowsToInsert.length > 0) {
+              await supabase.from('donor_matches').upsert(rowsToInsert, {
+                onConflict: 'request_id,donor_id',
+              });
+            }
           } catch (e) {
             console.warn('Supabase match insert fallback:', e);
           }
@@ -354,15 +371,21 @@ export const dataService = {
 
     if (isSupabaseConfigured) {
       try {
-        const rows = matches.map((m) => ({
-          request_id: m.request_id.includes('-') && m.request_id.length === 36 ? m.request_id : '30000000-0000-0000-0000-000000000001',
-          donor_id: '20000000-0000-0000-0000-000000000001',
-          match_score: m.match_score,
-          match_reasons: m.match_reasons,
-          distance_km: m.distance_km || 2.5,
-          outreach_status: m.outreach_status,
-        }));
-        await supabase.from('donor_matches').upsert(rows);
+        const rows = matches
+          .filter((m) => isUuid(m.request_id) && isUuid(m.donor_id))
+          .map((m) => ({
+            request_id: m.request_id,
+            donor_id: m.donor_id,
+            match_score: m.match_score,
+            match_reasons: m.match_reasons,
+            distance_km: m.distance_km ?? null,
+            outreach_status: m.outreach_status,
+          }));
+        if (rows.length > 0) {
+          await supabase.from('donor_matches').upsert(rows, {
+            onConflict: 'request_id,donor_id',
+          });
+        }
       } catch (e) {
         console.warn('Supabase match upsert fallback:', e);
       }
@@ -456,10 +479,10 @@ export const dataService = {
     const updated = [batch, ...existing];
     appStorage.setStock(updated);
 
-    if (isSupabaseConfigured) {
+    if (isSupabaseConfigured && isUuid(batch.organization_id)) {
       try {
         await supabase.from('blood_stock').insert({
-          organization_id: batch.organization_id.includes('-') && batch.organization_id.length === 36 ? batch.organization_id : '10000000-0000-0000-0000-000000000002',
+          organization_id: batch.organization_id,
           organization_name: batch.organization_name || 'Metro Health Blood Bank Center',
           batch_number: batch.batch_number,
           blood_group: batch.blood_group,
@@ -479,6 +502,25 @@ export const dataService = {
         console.warn('Supabase stock insert fallback:', err);
       }
     }
+
+    const txs = appStorage.getTransactions();
+    const tx: BloodStockTransaction = {
+      id: `tx-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      batch_id: batch.id,
+      organization_id: batch.organization_id,
+      organization_name: batch.organization_name,
+      batch_number: batch.batch_number,
+      blood_group: batch.blood_group,
+      blood_component: batch.blood_component,
+      performed_by_name: actorName,
+      transaction_type: 'receipt',
+      units: batch.units_available,
+      previous_available: 0,
+      new_available: batch.units_available,
+      reason: 'New batch received into inventory',
+      created_at: new Date().toISOString(),
+    };
+    appStorage.setTransactions([tx, ...txs]);
 
     await this.logAudit({
       actor_name: actorName,
@@ -502,28 +544,81 @@ export const dataService = {
     actorName: string = 'Transfusion Lead'
   ): Promise<void> {
     const existing = appStorage.getStock();
+    const previousBatch = existing.find((b) => b.id === batchId);
+    const clampedAvailable = Math.max(0, newAvailable);
+    const clampedReserved = Math.max(0, newReserved);
     const updated = existing.map((b) =>
       b.id === batchId
         ? {
             ...b,
-            units_available: Math.max(0, newAvailable),
-            units_reserved: Math.max(0, newReserved),
+            units_available: clampedAvailable,
+            units_reserved: clampedReserved,
             updated_at: new Date().toISOString(),
           }
         : b
     );
     appStorage.setStock(updated);
 
-    if (isSupabaseConfigured) {
+    if (previousBatch) {
+      const deltaAvailable = clampedAvailable - previousBatch.units_available;
+      const deltaReserved = clampedReserved - previousBatch.units_reserved;
+      const txType =
+        deltaReserved > 0 && deltaAvailable < 0
+          ? 'reservation'
+          : deltaReserved < 0 && deltaAvailable > 0
+          ? 'release'
+          : 'adjustment';
+      const txUnits = Math.max(1, Math.abs(deltaAvailable || deltaReserved));
+      const txs = appStorage.getTransactions();
+      appStorage.setTransactions([
+        {
+          id: `tx-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          batch_id: previousBatch.id,
+          organization_id: previousBatch.organization_id,
+          organization_name: previousBatch.organization_name,
+          batch_number: previousBatch.batch_number,
+          blood_group: previousBatch.blood_group,
+          blood_component: previousBatch.blood_component,
+          performed_by_name: actorName,
+          transaction_type: txType,
+          units: txUnits,
+          previous_available: previousBatch.units_available,
+          new_available: clampedAvailable,
+          reason: `Inventory ${txType} recorded`,
+          created_at: new Date().toISOString(),
+        },
+        ...txs,
+      ]);
+    }
+
+    if (isSupabaseConfigured && isUuid(batchId)) {
       try {
-        await supabase
-          .from('blood_stock')
-          .update({
-            units_available: Math.max(0, newAvailable),
-            units_reserved: Math.max(0, newReserved),
-            last_updated: new Date().toISOString(),
-          })
-          .eq('id', batchId);
+        const deltaReserved = previousBatch ? clampedReserved - previousBatch.units_reserved : 0;
+        if (deltaReserved > 0 && previousBatch && clampedAvailable === previousBatch.units_available - deltaReserved) {
+          await supabase.rpc('reserve_stock_atomic', {
+            p_batch_id: batchId,
+            p_units: deltaReserved,
+            p_request_id: null,
+            p_user_id: null,
+          });
+        } else if (deltaReserved < 0 && previousBatch && clampedAvailable === previousBatch.units_available - deltaReserved) {
+          await supabase.rpc('release_stock_atomic', {
+            p_batch_id: batchId,
+            p_units: Math.abs(deltaReserved),
+            p_request_id: null,
+            p_user_id: null,
+            p_reason: 'Reservation released',
+          });
+        } else {
+          await supabase
+            .from('blood_stock')
+            .update({
+              units_available: clampedAvailable,
+              units_reserved: clampedReserved,
+              last_updated: new Date().toISOString(),
+            })
+            .eq('id', batchId);
+        }
       } catch (e) {
         console.warn('Supabase stock unit update fallback:', e);
       }
@@ -558,10 +653,10 @@ export const dataService = {
     const existing = appStorage.getNotifications();
     appStorage.setNotifications([item, ...existing]);
 
-    if (isSupabaseConfigured) {
+    if (isSupabaseConfigured && isUuid(notif.user_id)) {
       try {
         await supabase.from('notifications').insert({
-          user_id: notif.user_id.includes('-') && notif.user_id.length === 36 ? notif.user_id : '00000000-0000-0000-0000-000000000004',
+          user_id: notif.user_id,
           type: notif.type,
           title: notif.title,
           message: notif.message,
@@ -595,12 +690,16 @@ export const dataService = {
 
     if (isSupabaseConfigured) {
       try {
-        await supabase.from('audit_logs').insert({
-          action: log.action,
-          resource_type: log.resource_type,
-          resource_id: log.resource_id?.includes('-') && log.resource_id.length === 36 ? log.resource_id : undefined,
-          details: log.details || {},
-        });
+        const { data: authData } = await supabase.auth.getUser();
+        if (authData?.user?.id) {
+          await supabase.from('audit_logs').insert({
+            actor_id: authData.user.id,
+            action: log.action,
+            resource_type: log.resource_type,
+            resource_id: isUuid(log.resource_id) ? log.resource_id : undefined,
+            details: { ...(log.details || {}), actor_name: log.actor_name },
+          });
+        }
       } catch (e) {
         console.warn('Supabase audit log fallback:', e);
       }
@@ -614,6 +713,60 @@ export const dataService = {
   // ==========================================
   getOrganizations(): Organization[] {
     return appStorage.getOrganizations();
+  },
+
+  async updateOrganizationVerification(
+    orgId: string,
+    status: VerificationStatus,
+    reason: string,
+    actorName: string = 'Platform Admin'
+  ): Promise<void> {
+    const existing = appStorage.getOrganizations();
+    const targetOrg = existing.find((o) => o.id === orgId);
+    const updated = existing.map((o) =>
+      o.id === orgId
+        ? {
+            ...o,
+            verification_status: status,
+            verified_at: status === 'verified' ? new Date().toISOString() : undefined,
+            rejection_reason: status !== 'verified' ? reason : undefined,
+            is_public_directory: status === 'verified',
+          }
+        : o
+    );
+    appStorage.setOrganizations(updated);
+
+    if (isSupabaseConfigured && isUuid(orgId)) {
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        await supabase
+          .from('organizations')
+          .update({
+            verification_status: status,
+            verified_at: status === 'verified' ? new Date().toISOString() : null,
+            verified_by: status === 'verified' ? authData?.user?.id ?? null : null,
+            rejection_reason: status !== 'verified' ? reason : null,
+            is_public_directory: status === 'verified',
+          })
+          .eq('id', orgId);
+      } catch (e) {
+        console.warn('Supabase org verification update fallback:', e);
+      }
+    }
+
+    await this.logAudit({
+      actor_name: actorName,
+      action: `ORGANIZATION_${status.toUpperCase()}`,
+      resource_type: 'organization',
+      resource_id: orgId,
+      details: {
+        organization_name: targetOrg?.name,
+        license_number: targetOrg?.license_number,
+        reason,
+      },
+    });
+
+    notifyDataChanged();
   },
 
   getDonors(): DonorProfile[] {

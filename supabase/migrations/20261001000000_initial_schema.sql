@@ -235,7 +235,7 @@ CREATE TABLE IF NOT EXISTS public.blood_stock (
 );
 
 -- ==============================================================================
--- 7. DONOR MATCHES (Proximity 50%, Availability 30%, Response Suitability 20%)
+-- 7. DONOR MATCHES (Compatibility 40%, Proximity 30%, Interval Eligibility 20%, History 10%)
 -- ==============================================================================
 CREATE TABLE IF NOT EXISTS public.donor_matches (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -320,6 +320,52 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
 );
 
 -- ==============================================================================
+-- 12. BLOOD STOCK TRANSACTIONS (Immutable Stock Movement Ledger)
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.blood_stock_transactions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    stock_id UUID NOT NULL REFERENCES public.blood_stock(id) ON DELETE CASCADE,
+    organization_id UUID REFERENCES public.organizations(id) ON DELETE SET NULL,
+    request_id UUID REFERENCES public.blood_requests(id) ON DELETE SET NULL,
+    transaction_type stock_tx_type NOT NULL,
+    units INTEGER NOT NULL CHECK (units > 0),
+    previous_available INTEGER NOT NULL CHECK (previous_available >= 0),
+    new_available INTEGER NOT NULL CHECK (new_available >= 0),
+    previous_reserved INTEGER NOT NULL DEFAULT 0 CHECK (previous_reserved >= 0),
+    new_reserved INTEGER NOT NULL DEFAULT 0 CHECK (new_reserved >= 0),
+    performed_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+    reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+-- ==============================================================================
+-- 13. BLOOD REQUEST EVENTS (Request Pipeline Timeline)
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.blood_request_events (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    request_id UUID NOT NULL REFERENCES public.blood_requests(id) ON DELETE CASCADE,
+    actor_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+    event_type TEXT NOT NULL,
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+-- ==============================================================================
+-- 14. SUPPORT REPORTS (Incident & Support Desk)
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.support_reports (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    reporter_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+    reporter_email TEXT NOT NULL,
+    category TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    description TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_review', 'resolved', 'closed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+-- ==============================================================================
 -- PERFORMANCE INDEXES FOR FREQUENTLY QUERIED FIELDS
 -- ==============================================================================
 
@@ -387,6 +433,13 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON public.audit_logs(action);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_resource ON public.audit_logs(resource_type, resource_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON public.audit_logs(created_at DESC);
 
+-- Stock transactions, request events, and support reports indexes
+CREATE INDEX IF NOT EXISTS idx_stock_tx_stock_id ON public.blood_stock_transactions(stock_id);
+CREATE INDEX IF NOT EXISTS idx_stock_tx_org_id ON public.blood_stock_transactions(organization_id);
+CREATE INDEX IF NOT EXISTS idx_stock_tx_created_at ON public.blood_stock_transactions(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_request_events_request_id ON public.blood_request_events(request_id);
+CREATE INDEX IF NOT EXISTS idx_support_reports_status ON public.support_reports(status);
+
 -- ==============================================================================
 -- AUTOMATIC TIMESTAMPS & AUTH TRIGGERS
 -- ==============================================================================
@@ -441,19 +494,25 @@ CREATE TRIGGER set_donations_updated_at
   BEFORE UPDATE ON public.donations
   FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
 
+DROP TRIGGER IF EXISTS set_support_reports_updated_at ON public.support_reports;
+CREATE TRIGGER set_support_reports_updated_at
+  BEFORE UPDATE ON public.support_reports
+  FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+
 -- Supabase auth user signup trigger
+-- SECURITY: Only allow non-privileged roles ('donor' or 'patient') on public signup.
+-- Privileged roles (staff/admin) must be assigned by a platform administrator.
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER AS $$
 DECLARE
   assigned_role user_role := 'donor';
+  requested_role TEXT;
 BEGIN
-  -- Safe conversion of user role from raw metadata if present
-  IF NEW.raw_user_meta_data->>'role' IS NOT NULL THEN
-    BEGIN
-      assigned_role := (NEW.raw_user_meta_data->>'role')::user_role;
-    EXCEPTION WHEN invalid_text_representation THEN
-      assigned_role := 'donor';
-    END;
+  requested_role := NEW.raw_user_meta_data->>'role';
+  IF requested_role IN ('donor', 'patient') THEN
+    assigned_role := requested_role::user_role;
+  ELSE
+    assigned_role := 'donor';
   END IF;
 
   INSERT INTO public.profiles (id, email, full_name, role)
@@ -475,6 +534,180 @@ DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+-- Atomic stock reservation with row-level lock (SELECT ... FOR UPDATE)
+CREATE OR REPLACE FUNCTION public.reserve_stock_atomic(
+  p_batch_id UUID,
+  p_units INTEGER,
+  p_request_id UUID DEFAULT NULL,
+  p_user_id UUID DEFAULT NULL
+)
+RETURNS JSONB AS $$
+DECLARE
+  v_batch public.blood_stock%ROWTYPE;
+  v_new_available INTEGER;
+  v_new_reserved INTEGER;
+  v_actor UUID;
+BEGIN
+  IF p_units IS NULL OR p_units <= 0 THEN
+    RAISE EXCEPTION 'Reservation units must be greater than zero';
+  END IF;
+
+  v_actor := COALESCE(auth.uid(), p_user_id);
+
+  SELECT * INTO v_batch
+  FROM public.blood_stock
+  WHERE id = p_batch_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Stock batch not found');
+  END IF;
+
+  IF v_batch.status <> 'available' THEN
+    RETURN jsonb_build_object('success', false, 'error', format('Stock batch is not available (status: %s)', v_batch.status));
+  END IF;
+
+  IF v_batch.units_available < p_units THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'error', 'Insufficient available units',
+      'units_available', v_batch.units_available
+    );
+  END IF;
+
+  v_new_available := v_batch.units_available - p_units;
+  v_new_reserved := v_batch.units_reserved + p_units;
+
+  UPDATE public.blood_stock
+  SET units_available = v_new_available,
+      units_reserved = v_new_reserved,
+      last_updated = timezone('utc'::text, now())
+  WHERE id = p_batch_id;
+
+  INSERT INTO public.blood_stock_transactions (
+    stock_id, organization_id, request_id, transaction_type, units,
+    previous_available, new_available, previous_reserved, new_reserved,
+    performed_by, reason
+  )
+  VALUES (
+    p_batch_id, v_batch.organization_id, p_request_id, 'reservation', p_units,
+    v_batch.units_available, v_new_available, v_batch.units_reserved, v_new_reserved,
+    v_actor, 'Atomic stock reservation'
+  );
+
+  INSERT INTO public.audit_logs (actor_id, action, resource_type, resource_id, details)
+  VALUES (
+    v_actor,
+    'STOCK_RESERVED_ATOMIC',
+    'blood_stock',
+    p_batch_id,
+    jsonb_build_object(
+      'request_id', p_request_id,
+      'units', p_units,
+      'units_available', v_new_available,
+      'units_reserved', v_new_reserved
+    )
+  );
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'batch_id', p_batch_id,
+    'reserved_units', p_units,
+    'units_available', v_new_available,
+    'units_reserved', v_new_reserved
+  );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+-- Atomic stock release back into usable inventory
+CREATE OR REPLACE FUNCTION public.release_stock_atomic(
+  p_batch_id UUID,
+  p_units INTEGER,
+  p_request_id UUID DEFAULT NULL,
+  p_user_id UUID DEFAULT NULL,
+  p_reason TEXT DEFAULT 'Reservation released'
+)
+RETURNS JSONB AS $$
+DECLARE
+  v_batch public.blood_stock%ROWTYPE;
+  v_new_available INTEGER;
+  v_new_reserved INTEGER;
+  v_actor UUID;
+BEGIN
+  IF p_units IS NULL OR p_units <= 0 THEN
+    RAISE EXCEPTION 'Release units must be greater than zero';
+  END IF;
+
+  v_actor := COALESCE(auth.uid(), p_user_id);
+
+  SELECT * INTO v_batch
+  FROM public.blood_stock
+  WHERE id = p_batch_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Stock batch not found');
+  END IF;
+
+  IF v_batch.units_reserved < p_units THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'error', 'Release amount exceeds reserved units',
+      'units_reserved', v_batch.units_reserved
+    );
+  END IF;
+
+  v_new_available := v_batch.units_available + p_units;
+  v_new_reserved := v_batch.units_reserved - p_units;
+
+  UPDATE public.blood_stock
+  SET units_available = v_new_available,
+      units_reserved = v_new_reserved,
+      last_updated = timezone('utc'::text, now())
+  WHERE id = p_batch_id;
+
+  INSERT INTO public.blood_stock_transactions (
+    stock_id, organization_id, request_id, transaction_type, units,
+    previous_available, new_available, previous_reserved, new_reserved,
+    performed_by, reason
+  )
+  VALUES (
+    p_batch_id, v_batch.organization_id, p_request_id, 'release', p_units,
+    v_batch.units_available, v_new_available, v_batch.units_reserved, v_new_reserved,
+    v_actor, p_reason
+  );
+
+  INSERT INTO public.audit_logs (actor_id, action, resource_type, resource_id, details)
+  VALUES (
+    v_actor,
+    'STOCK_RELEASED_ATOMIC',
+    'blood_stock',
+    p_batch_id,
+    jsonb_build_object(
+      'request_id', p_request_id,
+      'units', p_units,
+      'reason', p_reason,
+      'units_available', v_new_available,
+      'units_reserved', v_new_reserved
+    )
+  );
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'batch_id', p_batch_id,
+    'released_units', p_units,
+    'units_available', v_new_available,
+    'units_reserved', v_new_reserved
+  );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+-- Restrict direct anonymous execution of privileged RPCs
+REVOKE EXECUTE ON FUNCTION public.reserve_stock_atomic(UUID, INTEGER, UUID, UUID) FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.release_stock_atomic(UUID, INTEGER, UUID, UUID, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reserve_stock_atomic(UUID, INTEGER, UUID, UUID) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.release_stock_atomic(UUID, INTEGER, UUID, UUID, TEXT) TO authenticated, service_role;
 
 -- Audit logging helper function
 CREATE OR REPLACE FUNCTION public.log_audit_event(
@@ -543,7 +776,7 @@ $$ LANGUAGE sql STABLE SECURITY DEFINER;
 -- ROW LEVEL SECURITY (RLS) POLICIES
 -- ==============================================================================
 
--- Enable RLS on all 11 tables
+-- Enable RLS on all 14 tables
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.organizations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.organization_members ENABLE ROW LEVEL SECURITY;
@@ -555,36 +788,43 @@ ALTER TABLE public.donations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.demand_forecasts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.blood_stock_transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.blood_request_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.support_reports ENABLE ROW LEVEL SECURITY;
 
 -- ------------------------------------------------------------------------------
 -- 1. PROFILES POLICIES
--- Rule: Users can read/update their own profile. Authenticated users can view directory profiles.
+-- Rule: Authenticated users can read their own profile; staff/admin can view profiles.
+-- Anonymous access is denied to prevent PII exposure.
 -- ------------------------------------------------------------------------------
 DROP POLICY IF EXISTS "Profiles read own or public directory" ON public.profiles;
 CREATE POLICY "Profiles read own or public directory"
   ON public.profiles FOR SELECT
+  TO authenticated
   USING (
     auth.uid() = id OR
     public.is_admin() OR
-    public.is_staff() OR
-    auth.role() = 'authenticated' OR
-    auth.role() = 'anon'
+    public.is_staff()
   );
 
 DROP POLICY IF EXISTS "Profiles insert own profile" ON public.profiles;
 CREATE POLICY "Profiles insert own profile"
   ON public.profiles FOR INSERT
+  TO authenticated
   WITH CHECK (
-    auth.uid() = id OR
-    public.is_admin() OR
-    auth.role() = 'anon'
+    (auth.uid() = id AND role IN ('donor', 'patient')) OR
+    public.is_admin()
   );
 
 DROP POLICY IF EXISTS "Profiles update own profile" ON public.profiles;
 CREATE POLICY "Profiles update own profile"
   ON public.profiles FOR UPDATE
+  TO authenticated
   USING (auth.uid() = id OR public.is_admin())
-  WITH CHECK (auth.uid() = id OR public.is_admin());
+  WITH CHECK (
+    public.is_admin() OR
+    (auth.uid() = id AND role IN ('donor', 'patient'))
+  );
 
 -- ------------------------------------------------------------------------------
 -- 2. ORGANIZATIONS POLICIES
@@ -630,22 +870,17 @@ CREATE POLICY "Org members managed by org admin or system admin"
 
 -- ------------------------------------------------------------------------------
 -- 4. DONOR PROFILES POLICIES
--- Rule: Donors can manage their own donor profile. Staff and matching workflows can view.
+-- Rule: Donors manage their own profile. Staff and admin can view for matching.
+-- Anonymous access is denied so raw coordinates and personal details are never exposed.
 -- ------------------------------------------------------------------------------
 DROP POLICY IF EXISTS "Donor profiles read own, staff, or matching" ON public.donor_profiles;
 CREATE POLICY "Donor profiles read own, staff, or matching"
   ON public.donor_profiles FOR SELECT
+  TO authenticated
   USING (
     auth.uid() = user_id OR
     public.is_admin() OR
-    public.is_staff() OR
-    EXISTS (
-      SELECT 1 FROM public.donor_matches dm
-      JOIN public.blood_requests br ON dm.request_id = br.id
-      WHERE dm.donor_id = donor_profiles.id AND (br.requester_id = auth.uid() OR public.is_org_member(br.hospital_id))
-    ) OR
-    auth.role() = 'authenticated' OR
-    auth.role() = 'anon'
+    public.is_staff()
   );
 
 DROP POLICY IF EXISTS "Donors manage own profile insert" ON public.donor_profiles;
@@ -663,13 +898,20 @@ CREATE POLICY "Donors manage own profile update"
 
 -- ------------------------------------------------------------------------------
 -- 5. BLOOD REQUESTS POLICIES
--- Rule: Hospitals & requesters can create and manage their own blood requests.
--- Donors and public can view active requests.
+-- Rule: Requesters, assigned hospital members, and staff/admin manage requests.
+-- Verified active requests are visible to authenticated users only (protecting PII from anon).
 -- ------------------------------------------------------------------------------
 DROP POLICY IF EXISTS "Blood requests viewable by all" ON public.blood_requests;
 CREATE POLICY "Blood requests viewable by all"
   ON public.blood_requests FOR SELECT
-  USING (true);
+  TO authenticated
+  USING (
+    requester_id = auth.uid() OR
+    public.is_org_member(hospital_id) OR
+    public.is_staff() OR
+    public.is_admin() OR
+    (verification_status = 'verified' AND status IN ('open', 'matching', 'donor_response_received'))
+  );
 
 DROP POLICY IF EXISTS "Hospitals and patients can create requests" ON public.blood_requests;
 CREATE POLICY "Hospitals and patients can create requests"
@@ -688,19 +930,17 @@ CREATE POLICY "Hospitals and requesters can manage requests"
   USING (
     requester_id = auth.uid() OR
     public.is_org_member(hospital_id) OR
-    public.is_staff() OR
     public.is_admin()
   )
   WITH CHECK (
     requester_id = auth.uid() OR
     public.is_org_member(hospital_id) OR
-    public.is_staff() OR
     public.is_admin()
   );
 
 -- ------------------------------------------------------------------------------
 -- 6. BLOOD STOCK POLICIES
--- Rule: Blood banks can manage their own inventory. Public/hospitals can view.
+-- Rule: Org members and admins manage their own inventory. Public/hospitals can view.
 -- ------------------------------------------------------------------------------
 DROP POLICY IF EXISTS "Blood stock inventory viewable by all" ON public.blood_stock;
 CREATE POLICY "Blood stock inventory viewable by all"
@@ -713,7 +953,6 @@ CREATE POLICY "Blood banks and staff manage stock insert"
   TO authenticated
   WITH CHECK (
     public.is_org_member(organization_id) OR
-    public.is_staff() OR
     public.is_admin()
   );
 
@@ -723,12 +962,10 @@ CREATE POLICY "Blood banks and staff manage stock update"
   TO authenticated
   USING (
     public.is_org_member(organization_id) OR
-    public.is_staff() OR
     public.is_admin()
   )
   WITH CHECK (
     public.is_org_member(organization_id) OR
-    public.is_staff() OR
     public.is_admin()
   );
 
@@ -743,11 +980,13 @@ CREATE POLICY "Blood banks and staff manage stock delete"
 
 -- ------------------------------------------------------------------------------
 -- 7. DONOR MATCHES POLICIES
--- Rule: Donors can view relevant matching requests; Hospitals manage outreach.
+-- Rule: Donors view their own matches; hospitals/staff/admin view request matches.
+-- Anonymous access is denied.
 -- ------------------------------------------------------------------------------
 DROP POLICY IF EXISTS "Donors view relevant matches and hospitals view request matches" ON public.donor_matches;
 CREATE POLICY "Donors view relevant matches and hospitals view request matches"
   ON public.donor_matches FOR SELECT
+  TO authenticated
   USING (
     EXISTS (
       SELECT 1 FROM public.donor_profiles dp
@@ -758,8 +997,7 @@ CREATE POLICY "Donors view relevant matches and hospitals view request matches"
       WHERE br.id = donor_matches.request_id AND (br.requester_id = auth.uid() OR public.is_org_member(br.hospital_id))
     ) OR
     public.is_staff() OR
-    public.is_admin() OR
-    auth.role() = 'anon'
+    public.is_admin()
   );
 
 DROP POLICY IF EXISTS "Hospitals and staff insert donor matches" ON public.donor_matches;
@@ -782,9 +1020,8 @@ CREATE POLICY "Donors and hospitals update match status"
     ) OR
     EXISTS (
       SELECT 1 FROM public.blood_requests br
-      WHERE br.id = donor_matches.request_id AND (br.requester_id = auth.uid() OR public.is_org_member(br.hospital_id))
+      WHERE br.id = donor_matches.request_id AND public.is_org_member(br.hospital_id)
     ) OR
-    public.is_staff() OR
     public.is_admin()
   )
   WITH CHECK (
@@ -794,9 +1031,8 @@ CREATE POLICY "Donors and hospitals update match status"
     ) OR
     EXISTS (
       SELECT 1 FROM public.blood_requests br
-      WHERE br.id = donor_matches.request_id AND (br.requester_id = auth.uid() OR public.is_org_member(br.hospital_id))
+      WHERE br.id = donor_matches.request_id AND public.is_org_member(br.hospital_id)
     ) OR
-    public.is_staff() OR
     public.is_admin()
   );
 
@@ -823,7 +1059,6 @@ CREATE POLICY "Donations record by staff and admin"
   TO authenticated
   WITH CHECK (
     public.is_org_member(organization_id) OR
-    public.is_staff() OR
     public.is_admin()
   );
 
@@ -844,7 +1079,11 @@ DROP POLICY IF EXISTS "Notifications insert by system or staff" ON public.notifi
 CREATE POLICY "Notifications insert by system or staff"
   ON public.notifications FOR INSERT
   TO authenticated
-  WITH CHECK (true);
+  WITH CHECK (
+    user_id = auth.uid() OR
+    public.is_staff() OR
+    public.is_admin()
+  );
 
 DROP POLICY IF EXISTS "Notifications update own status" ON public.notifications;
 CREATE POLICY "Notifications update own status"
@@ -882,6 +1121,70 @@ DROP POLICY IF EXISTS "Audit logs insert by authenticated actions" ON public.aud
 CREATE POLICY "Audit logs insert by authenticated actions"
   ON public.audit_logs FOR INSERT
   TO authenticated
+  WITH CHECK (actor_id = auth.uid());
+
+-- ------------------------------------------------------------------------------
+-- 12. BLOOD STOCK TRANSACTIONS POLICIES
+-- ------------------------------------------------------------------------------
+DROP POLICY IF EXISTS "Stock transactions viewable by org staff and admin" ON public.blood_stock_transactions;
+CREATE POLICY "Stock transactions viewable by org staff and admin"
+  ON public.blood_stock_transactions FOR SELECT
+  TO authenticated
+  USING (public.is_org_member(organization_id) OR public.is_admin());
+
+DROP POLICY IF EXISTS "Stock transactions insert by org staff and admin" ON public.blood_stock_transactions;
+CREATE POLICY "Stock transactions insert by org staff and admin"
+  ON public.blood_stock_transactions FOR INSERT
+  TO authenticated
+  WITH CHECK (public.is_org_member(organization_id) OR public.is_admin());
+
+-- ------------------------------------------------------------------------------
+-- 13. BLOOD REQUEST EVENTS POLICIES
+-- ------------------------------------------------------------------------------
+DROP POLICY IF EXISTS "Request events viewable by authorized participants" ON public.blood_request_events;
+CREATE POLICY "Request events viewable by authorized participants"
+  ON public.blood_request_events FOR SELECT
+  TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.blood_requests br
+      WHERE br.id = blood_request_events.request_id
+        AND (br.requester_id = auth.uid() OR public.is_org_member(br.hospital_id) OR public.is_admin())
+    )
+  );
+
+DROP POLICY IF EXISTS "Request events insert by authorized participants" ON public.blood_request_events;
+CREATE POLICY "Request events insert by authorized participants"
+  ON public.blood_request_events FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    actor_id = auth.uid() AND
+    EXISTS (
+      SELECT 1 FROM public.blood_requests br
+      WHERE br.id = blood_request_events.request_id
+        AND (br.requester_id = auth.uid() OR public.is_org_member(br.hospital_id) OR public.is_admin())
+    )
+  );
+
+-- ------------------------------------------------------------------------------
+-- 14. SUPPORT REPORTS POLICIES
+-- ------------------------------------------------------------------------------
+DROP POLICY IF EXISTS "Support reports viewable by reporter or admin" ON public.support_reports;
+CREATE POLICY "Support reports viewable by reporter or admin"
+  ON public.support_reports FOR SELECT
+  TO authenticated
+  USING (reporter_id = auth.uid() OR public.is_admin());
+
+DROP POLICY IF EXISTS "Support reports insert by authenticated or anon" ON public.support_reports;
+CREATE POLICY "Support reports insert by authenticated or anon"
+  ON public.support_reports FOR INSERT
   WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Support reports update by admin" ON public.support_reports;
+CREATE POLICY "Support reports update by admin"
+  ON public.support_reports FOR UPDATE
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
 
 -- End of Migration

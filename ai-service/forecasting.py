@@ -14,7 +14,7 @@ def generate_synthetic_historical_demand(
     days: int = 90
 ) -> pd.DataFrame:
     """Generate realistic historical daily blood unit demand for training and evaluation."""
-    np.random.seed(42)
+    rng = np.random.default_rng(42)
     base_dates = [datetime.now().date() - timedelta(days=i) for i in range(days, 0, -1)]
 
     # Baseline daily demand variations
@@ -30,7 +30,7 @@ def generate_synthetic_historical_demand(
         # Weekend emergency vs weekday elective surgery variation
         weekday_factor = 1.25 if weekday in (1, 2, 3) else 0.85
         # Seasonal/random trauma spikes
-        noise = np.random.poisson(lam=4.0)
+        noise = rng.poisson(lam=4.0)
         units = max(1, int(round((4.0 * multiplier * weekday_factor) + (noise * 0.4))))
         records.append({
             "date": d,
@@ -57,7 +57,12 @@ def train_and_forecast_demand(
     """
     if history_records and len(history_records) >= 14:
         df = pd.DataFrame(history_records)
-        df["date"] = pd.to_datetime(df["date"]).dt.date
+        required_cols = {"date", "units_demanded"}
+        missing_cols = required_cols - set(df.columns)
+        if missing_cols:
+            raise ValueError(f"historical_records missing required fields: {sorted(missing_cols)}")
+        df["date"] = pd.to_datetime(df["date"], errors="raise").dt.date
+        df["units_demanded"] = pd.to_numeric(df["units_demanded"], errors="raise")
     else:
         df = generate_synthetic_historical_demand(blood_group, blood_component, days=90)
 
@@ -93,6 +98,9 @@ def train_and_forecast_demand(
     baseline_preds = test_df["rolling_7_mean"]
     baseline_mae = float(round(mean_absolute_error(y_test, baseline_preds), 2))
 
+    # Refit on full historical dataset after held-out evaluation for forward forecasts
+    model.fit(df[features], df["units_demanded"])
+
     # Generate forward predictions
     last_date = df["date"].max()
     forecast_items = []
@@ -108,8 +116,11 @@ def train_and_forecast_demand(
         lag_7_val = recent_values[-7] if len(recent_values) >= 7 else curr_lag_1
         rolling_7 = float(np.mean(recent_values[-7:]))
 
-        feat_vec = np.array([[dow, is_wknd, curr_lag_1, lag_7_val, rolling_7]])
-        pred_raw = float(model.predict(feat_vec)[0])
+        feat_df = pd.DataFrame(
+            [[dow, is_wknd, curr_lag_1, lag_7_val, rolling_7]],
+            columns=features,
+        )
+        pred_raw = float(model.predict(feat_df)[0])
         pred_units = max(1.0, round(pred_raw, 1))
 
         # Prediction interval (+/- 1.5 * MAE)

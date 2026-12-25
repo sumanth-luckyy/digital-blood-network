@@ -41,21 +41,23 @@ describe('DataService and Smart Donor Matching Workflow', () => {
     expect(dataService.getAuditLogs().length).toBeGreaterThan(initialLogs);
   });
 
-  it('ranks donors using transparent 50% proximity, 30% availability, 20% suitability formula', () => {
+  it('ranks donors using unified 40% compatibility, 30% proximity, 20% eligibility, 10% history formula', () => {
     const mockRequest: BloodRequest = {
       id: 'req-scoring-test',
       request_code: 'REQ-SCORE-01',
       requester_id: 'user-patient',
       patient_name: 'Test Scoring Patient',
-      hospital_name: 'City Central Trauma Hospital',
+      hospital_name: 'NIMS Hyderabad',
       blood_group: 'O+',
       blood_component: 'Whole Blood',
       units_needed: 2,
       units_fulfilled: 0,
       urgency: 'high',
       needed_by: new Date().toISOString(),
-      city: 'New York',
-      contact_phone: '+1-555-0000',
+      city: 'Hyderabad',
+      latitude: 17.4225,
+      longitude: 78.4527,
+      contact_phone: '+91-98480-00000',
       verification_status: 'verified',
       status: 'matching',
       created_at: new Date().toISOString(),
@@ -68,9 +70,9 @@ describe('DataService and Smart Donor Matching Workflow', () => {
         user_id: 'user-1',
         donor_name: 'Close Active Donor (O-)',
         blood_group: 'O-',
-        city: 'New York',
-        latitude: 40.7130, // ~0.1 km away
-        longitude: -74.0060,
+        city: 'Hyderabad',
+        latitude: 17.423,
+        longitude: 78.453,
         travel_radius_km: 25,
         is_available: true,
         consent_emergency_alerts: true,
@@ -83,10 +85,10 @@ describe('DataService and Smart Donor Matching Workflow', () => {
         id: 'donor-2',
         user_id: 'user-2',
         donor_name: 'Incompatible Donor (AB+)',
-        blood_group: 'AB+', // Incompatible with O+ recipient
-        city: 'New York',
-        latitude: 40.7130,
-        longitude: -74.0060,
+        blood_group: 'AB+',
+        city: 'Hyderabad',
+        latitude: 17.423,
+        longitude: 78.453,
         travel_radius_km: 25,
         is_available: true,
         consent_emergency_alerts: true,
@@ -100,11 +102,11 @@ describe('DataService and Smart Donor Matching Workflow', () => {
         user_id: 'user-3',
         donor_name: 'Unavailable Donor (O+)',
         blood_group: 'O+',
-        city: 'New York',
-        latitude: 40.7130,
-        longitude: -74.0060,
+        city: 'Hyderabad',
+        latitude: 17.423,
+        longitude: 78.453,
         travel_radius_km: 25,
-        is_available: false, // Unavailable
+        is_available: false,
         consent_emergency_alerts: true,
         consent_share_approx_location: true,
         total_donations: 5,
@@ -121,9 +123,10 @@ describe('DataService and Smart Donor Matching Workflow', () => {
     expect(matches[0].match_score).toBeGreaterThan(80);
 
     const reasons = matches[0].match_reasons;
-    expect(reasons.some((r) => r.factor.includes('Proximity (50%'))).toBe(true);
-    expect(reasons.some((r) => r.factor.includes('Availability (30%'))).toBe(true);
-    expect(reasons.some((r) => r.factor.includes('Response Suitability (20%'))).toBe(true);
+    expect(reasons.some((r) => r.factor === 'Clinical Compatibility')).toBe(true);
+    expect(reasons.some((r) => r.factor === 'Proximity')).toBe(true);
+    expect(reasons.some((r) => r.factor === 'Interval Eligibility')).toBe(true);
+    expect(reasons.some((r) => r.factor === 'History & Experience')).toBe(true);
   });
 
   it('updates blood stock units and records stock transaction', async () => {
@@ -144,6 +147,7 @@ describe('DataService and Smart Donor Matching Workflow', () => {
     const updated = dataService.getStock().find((b) => b.id === targetBatch.id);
     expect(updated?.units_available).toBe(previousAvailable - 2);
     expect(updated?.units_reserved).toBe(previousReserved + 2);
+    expect(appStorage.getTransactions().length).toBeGreaterThan(0);
   });
 
   it('processes donor match acceptance and updates blood request status', async () => {
