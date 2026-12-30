@@ -39,6 +39,9 @@ export const DonorInvitationsPage: React.FC = () => {
   }, []);
 
   const requests = dataService.getRequests();
+  const scopedMatches = donorProfile
+    ? matches.filter((m) => m.donor_id === donorProfile.id)
+    : matches;
 
   const handleRespond = async (matchId: string, response: 'accepted' | 'declined') => {
     await dataService.respondToMatch(
@@ -78,7 +81,7 @@ export const DonorInvitationsPage: React.FC = () => {
 
       {/* Invitations List */}
       <div className="space-y-4">
-        {matches.map((match) => {
+        {scopedMatches.map((match) => {
           const req = requests.find((r) => r.id === match.request_id);
           const isPending = match.outreach_status === 'sent';
 

@@ -20,7 +20,11 @@ export const LoginPage: React.FC = () => {
     setIsLoading(true);
     setErrorMsg('');
     try {
-      await login(email);
+      const ok = await login(email, password);
+      if (!ok) {
+        setErrorMsg('Invalid email or password. For local testing without an account, use Quick Demo Sign-In above.');
+        return;
+      }
       // Determine destination based on email or default
       if (email.includes('admin')) navigate('/admin/dashboard');
       else if (email.includes('hospital')) navigate('/hospital/dashboard');
@@ -36,7 +40,8 @@ export const LoginPage: React.FC = () => {
 
   const handleQuickDemoLogin = async (demoEmail: string, role: UserRole, targetRoute: string) => {
     setIsLoading(true);
-    await login(demoEmail, role);
+    await login(demoEmail, 'password123', role);
+    setIsLoading(false);
     navigate(targetRoute);
   };
 

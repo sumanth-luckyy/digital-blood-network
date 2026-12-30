@@ -9,7 +9,7 @@ import { Card } from '../../components/common/Card';
 import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
 import { appStorage } from '../../lib/storage';
-import { dataService } from '../../lib/dataService';
+import { dataService, subscribeToDataChanges } from '../../lib/dataService';
 import { findIndianCityCoords } from '../../lib/indianGeoData';
 import { BloodGroup, BloodComponent, UrgencyLevel, BloodRequest } from '../../types';
 
@@ -41,13 +41,27 @@ export const NewRequestPage: React.FC = () => {
   const { dispatchNotification } = useNotifications();
   const navigate = useNavigate();
 
-  const organizations = appStorage
-    .getOrganizations()
-    .filter((o) => o.type === 'hospital' && o.verification_status === 'verified');
+  const [organizations, setOrganizations] = React.useState(() =>
+    appStorage
+      .getOrganizations()
+      .filter((o) => o.type === 'hospital' && o.verification_status === 'verified')
+  );
+
+  React.useEffect(() => {
+    return subscribeToDataChanges(() => {
+      setOrganizations(
+        appStorage
+          .getOrganizations()
+          .filter((o) => o.type === 'hospital' && o.verification_status === 'verified')
+      );
+    });
+  }, []);
 
   const {
     register,
     handleSubmit,
+    setValue,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<RequestFormData>({
     resolver: zodResolver(requestSchema),
@@ -56,12 +70,23 @@ export const NewRequestPage: React.FC = () => {
       bloodComponent: 'Whole Blood',
       unitsNeeded: 2,
       urgency: 'high',
-      hospitalId: organizations[0]?.id || 'org-nims-hyd',
+      hospitalId: organizations[0]?.id || '',
       city: organizations[0]?.city || 'Hyderabad',
       neededBy: new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 16),
       contactPhone: user?.phone || '+91-98480-00000',
     },
   });
+
+  const watchedHospitalId = watch('hospitalId');
+  React.useEffect(() => {
+    if (organizations.length > 0 && !watchedHospitalId) {
+      setValue('hospitalId', organizations[0].id);
+      setValue('city', organizations[0].city || 'Hyderabad');
+    } else if (watchedHospitalId) {
+      const org = organizations.find((o) => o.id === watchedHospitalId);
+      if (org?.city) setValue('city', org.city);
+    }
+  }, [organizations, watchedHospitalId, setValue]);
 
   const onSubmit = async (data: RequestFormData) => {
     const selectedOrg = organizations.find((o) => o.id === data.hospitalId);
@@ -97,14 +122,16 @@ export const NewRequestPage: React.FC = () => {
 
     const created = await dataService.createBloodRequest(newRequest, user?.full_name || 'Emergency Requester');
 
-    // Dispatch notification to hospital staff
-    dispatchNotification(
-      'user-hospital',
-      'emergency_request',
-      `New Blood Request: ${newCode}`,
-      `A new request for ${data.unitsNeeded} units of ${data.bloodGroup} (${data.bloodComponent}) is pending clinical verification.`,
-      `/hospital/requests/${created.id}`
-    );
+    // Local Sandbox-only notification fallback (Supabase RPC handles multi-user notifications when authenticated)
+    if (!user?.id || !/^[0-9a-f]{8}-/i.test(user.id)) {
+      dispatchNotification(
+        'user-hospital',
+        'emergency_request',
+        `New Blood Request: ${newCode}`,
+        `A new request for ${data.unitsNeeded} units of ${data.bloodGroup} (${data.bloodComponent}) is pending clinical verification.`,
+        `/hospital/requests/${created.id}`
+      );
+    }
 
     navigate(`/patient/requests/${created.id}`);
   };

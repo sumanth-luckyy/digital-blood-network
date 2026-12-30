@@ -17,20 +17,26 @@ import { Badge } from '../../components/common/Badge';
 import { Card } from '../../components/common/Card';
 import { appStorage } from '../../lib/storage';
 import { dataService, subscribeToDataChanges } from '../../lib/dataService';
+import { useAuth } from '../../context/AuthContext';
 
 export const HospitalDashboard: React.FC = () => {
-  const [requests, setRequests] = React.useState(() => dataService.getRequests());
+  const { userOrganizationId } = useAuth();
+  const [allRequests, setAllRequests] = React.useState(() => dataService.getRequests());
   const [stock, setStock] = React.useState(() => dataService.getStock());
   const [matches, setMatches] = React.useState(() => dataService.getMatches());
 
   React.useEffect(() => {
     const unsub = subscribeToDataChanges(() => {
-      setRequests(dataService.getRequests());
+      setAllRequests(dataService.getRequests());
       setStock(dataService.getStock());
       setMatches(dataService.getMatches());
     });
     return unsub;
   }, []);
+
+  const requests = userOrganizationId
+    ? allRequests.filter((r) => r.hospital_id === userOrganizationId)
+    : allRequests;
 
   const openRequests = requests.filter(
     (r) => r.status === 'submitted' || r.status === 'matching' || r.status === 'open' || r.status === 'donor_response_received'

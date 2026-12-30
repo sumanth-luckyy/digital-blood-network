@@ -6,21 +6,27 @@ import { Badge } from '../../components/common/Badge';
 import { Card } from '../../components/common/Card';
 import { appStorage } from '../../lib/storage';
 import { dataService, subscribeToDataChanges } from '../../lib/dataService';
+import { useAuth } from '../../context/AuthContext';
 import { BloodGroup, UrgencyLevel, RequestStatus } from '../../types';
 
 export const HospitalRequestsPage: React.FC = () => {
+  const { userOrganizationId } = useAuth();
   const [search, setSearch] = useState('');
   const [urgencyFilter, setUrgencyFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
 
-  const [requests, setRequests] = useState(() => dataService.getRequests());
+  const [allRequests, setAllRequests] = useState(() => dataService.getRequests());
 
   React.useEffect(() => {
     const unsub = subscribeToDataChanges(() => {
-      setRequests(dataService.getRequests());
+      setAllRequests(dataService.getRequests());
     });
     return unsub;
   }, []);
+
+  const requests = userOrganizationId
+    ? allRequests.filter((r) => r.hospital_id === userOrganizationId)
+    : allRequests;
 
   const filtered = requests.filter((r) => {
     const matchesSearch =

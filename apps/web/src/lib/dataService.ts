@@ -10,6 +10,7 @@ import {
   DonorProfile,
   Organization,
   VerificationStatus,
+  UserProfile,
 } from '../types';
 import { requestDonorRanking } from './aiServiceClient';
 
@@ -40,55 +41,226 @@ function notifyDataChanged() {
   });
 }
 
-// Setup Supabase Realtime channel if configured
-if (isSupabaseConfigured) {
+export type RealtimeConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+
+let activeChannel: ReturnType<typeof supabase.channel> | null = null;
+let lastSyncedUser: UserProfile | null = null;
+let realtimeStatus: RealtimeConnectionStatus = 'idle';
+let reconnectAttempt = 0;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let syncInFlight: Promise<void> | null = null;
+let resyncQueued = false;
+let wasDisconnected = false;
+let lifecycleListenersBound = false;
+const recentEventKeys: Map<string, number> = new Map();
+const realtimeStatusListeners: Set<(status: RealtimeConnectionStatus) => void> = new Set();
+
+function setRealtimeStatus(next: RealtimeConnectionStatus) {
+  if (realtimeStatus === next) return;
+  realtimeStatus = next;
+  realtimeStatusListeners.forEach((fn) => {
+    try {
+      fn(next);
+    } catch (e) {
+      console.error('Error in realtime status listener', e);
+    }
+  });
+}
+
+export function getRealtimeStatus(): RealtimeConnectionStatus {
+  return realtimeStatus;
+}
+
+export function subscribeToRealtimeStatus(cb: (status: RealtimeConnectionStatus) => void): () => void {
+  realtimeStatusListeners.add(cb);
+  cb(realtimeStatus);
+  return () => {
+    realtimeStatusListeners.delete(cb);
+  };
+}
+
+function scheduleRealtimeSync(payload?: {
+  table?: string;
+  eventType?: string;
+  commit_timestamp?: string;
+  new?: { id?: string };
+  old?: { id?: string };
+}) {
+  const recordId = payload?.new?.id ?? payload?.old?.id ?? 'unknown';
+  const eventKey = `${payload?.table ?? 'any'}:${payload?.eventType ?? 'any'}:${recordId}:${payload?.commit_timestamp ?? ''}`;
+  const now = Date.now();
+  const prevTs = recentEventKeys.get(eventKey);
+  if (prevTs && now - prevTs < 500) {
+    return;
+  }
+  recentEventKeys.set(eventKey, now);
+  if (recentEventKeys.size > 100) {
+    for (const [k, ts] of recentEventKeys.entries()) {
+      if (now - ts > 5000) recentEventKeys.delete(k);
+    }
+  }
+
+  if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+  syncDebounceTimer = setTimeout(() => {
+    syncDebounceTimer = null;
+    void dataService.syncFromSupabase(lastSyncedUser);
+  }, 120);
+}
+
+function clearReconnectTimer() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function teardownRealtimeChannel() {
+  clearReconnectTimer();
+  if (activeChannel) {
+    const ch = activeChannel;
+    activeChannel = null;
+    void supabase.removeChannel(ch);
+  }
+}
+
+function scheduleReconnect() {
+  if (!isSupabaseConfigured || reconnectTimer) return;
+  wasDisconnected = true;
+  setRealtimeStatus('reconnecting');
+  const delayMs = Math.min(15000, 1000 * Math.pow(2, Math.min(reconnectAttempt, 4)));
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    teardownRealtimeChannel();
+    ensureRealtimeSubscription();
+  }, delayMs);
+}
+
+function bindLifecycleListeners() {
+  if (lifecycleListenersBound || typeof window === 'undefined') return;
+  lifecycleListenersBound = true;
+
+  window.addEventListener('online', () => {
+    if (!isSupabaseConfigured) return;
+    teardownRealtimeChannel();
+    ensureRealtimeSubscription();
+    void dataService.syncFromSupabase(lastSyncedUser);
+  });
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && isSupabaseConfigured) {
+        if (realtimeStatus !== 'connected') {
+          teardownRealtimeChannel();
+          ensureRealtimeSubscription();
+        }
+        void dataService.syncFromSupabase(lastSyncedUser);
+      }
+    });
+  }
+}
+
+function ensureRealtimeSubscription() {
+  if (!isSupabaseConfigured || activeChannel) return;
+  bindLifecycleListeners();
+  setRealtimeStatus(reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
+
   try {
-    const channel = supabase
-      .channel('bloodlink-realtime-sync')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'blood_requests' },
-        (payload) => {
-          console.log('[Supabase Realtime] blood_requests change:', payload);
-          dataService.syncFromSupabase().then(notifyDataChanged);
+    activeChannel = supabase
+      .channel(`bloodlink-realtime-sync-${Date.now()}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'blood_requests' }, (payload) => {
+        scheduleRealtimeSync(payload as any);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'blood_stock' }, (payload) => {
+        scheduleRealtimeSync(payload as any);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'donor_matches' }, (payload) => {
+        scheduleRealtimeSync(payload as any);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, (payload) => {
+        scheduleRealtimeSync(payload as any);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'request_status_history' }, (payload) => {
+        scheduleRealtimeSync(payload as any);
+      })
+      .subscribe((status, err) => {
+        if (status === 'SUBSCRIBED') {
+          reconnectAttempt = 0;
+          clearReconnectTimer();
+          setRealtimeStatus('connected');
+          if (wasDisconnected) {
+            wasDisconnected = false;
+            void dataService.syncFromSupabase(lastSyncedUser);
+          }
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn('[Supabase Realtime] Channel issue:', status, err?.message);
+          scheduleReconnect();
+        } else if (status === 'CLOSED') {
+          if (activeChannel) {
+            scheduleReconnect();
+          }
         }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'blood_stock' },
-        (payload) => {
-          console.log('[Supabase Realtime] blood_stock change:', payload);
-          dataService.syncFromSupabase().then(notifyDataChanged);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'donor_matches' },
-        (payload) => {
-          console.log('[Supabase Realtime] donor_matches change:', payload);
-          dataService.syncFromSupabase().then(notifyDataChanged);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'notifications' },
-        (payload) => {
-          console.log('[Supabase Realtime] notifications change:', payload);
-          dataService.syncFromSupabase().then(notifyDataChanged);
-        }
-      )
-      .subscribe();
+      });
   } catch (err) {
     console.warn('[Supabase Realtime] Could not subscribe:', err);
+    setRealtimeStatus('error');
+    scheduleReconnect();
   }
 }
 
 export const dataService = {
   /**
-   * Sync initial data from Supabase if online
+   * Bind the authenticated user's JWT to Supabase Realtime and re-subscribe
+   * so RLS-scoped realtime events reflect the active session immediately.
    */
-  async syncFromSupabase(): Promise<void> {
+  setRealtimeAuth(accessToken: string | null): void {
     if (!isSupabaseConfigured) return;
+    try {
+      if (accessToken) {
+        void supabase.realtime.setAuth(accessToken);
+      }
+      teardownRealtimeChannel();
+      ensureRealtimeSubscription();
+    } catch (err) {
+      console.warn('[Supabase Realtime] Failed to set auth:', err);
+    }
+  },
+
+  /**
+   * Sync initial data from Supabase if online (serialized to prevent concurrent races)
+   */
+  async syncFromSupabase(currentUser?: UserProfile | null): Promise<void> {
+    if (currentUser !== undefined) {
+      lastSyncedUser = currentUser;
+    }
+    if (!isSupabaseConfigured) return;
+
+    if (syncInFlight) {
+      resyncQueued = true;
+      return syncInFlight;
+    }
+
+    syncInFlight = this._executeSyncFromSupabase(lastSyncedUser).finally(() => {
+      syncInFlight = null;
+      if (resyncQueued) {
+        resyncQueued = false;
+        void this.syncFromSupabase(lastSyncedUser);
+      }
+    });
+
+    return syncInFlight;
+  },
+
+  async _executeSyncFromSupabase(currentUser?: UserProfile | null): Promise<void> {
+    lastSyncedUser = currentUser !== undefined ? currentUser : lastSyncedUser;
+    ensureRealtimeSubscription();
+
+    // If running in local Dev Sandbox (non-UUID user or no Supabase session), do not clobber local sandbox fixtures
+    if (import.meta.env.DEV && !isUuid(lastSyncedUser?.id)) {
+      notifyDataChanged();
+      return;
+    }
 
     try {
       // 1. Fetch Blood Requests
@@ -207,6 +379,8 @@ export const dataService = {
       }
     } catch (err) {
       console.warn('[Supabase Sync Notice] Using local memory store:', err);
+    } finally {
+      notifyDataChanged();
     }
   },
 
@@ -229,8 +403,40 @@ export const dataService = {
 
     // 2. Persist to Supabase if configured and IDs are valid UUIDs
     let persistedRequestId = newReq.id;
+    let persistedRequest = newReq;
     if (isSupabaseConfigured && isUuid(newReq.requester_id)) {
       try {
+        if (isUuid(newReq.hospital_id)) {
+          const { data: rpcRes, error: rpcErr } = await supabase.rpc('create_verified_blood_request', {
+            p_patient_name: newReq.patient_name,
+            p_hospital_id: newReq.hospital_id,
+            p_blood_group: newReq.blood_group,
+            p_blood_component: newReq.blood_component,
+            p_units_needed: newReq.units_needed,
+            p_urgency: newReq.urgency,
+            p_needed_by: new Date(newReq.needed_by).toISOString(),
+            p_city: newReq.city,
+            p_state: 'Telangana',
+            p_contact_phone: newReq.contact_phone,
+            p_area: newReq.area || null,
+            p_hospital_room_or_doctor: newReq.hospital_room_or_doctor || null,
+            p_medical_notes: newReq.medical_notes || null,
+          });
+
+          if (!rpcErr && rpcRes?.success && rpcRes.request_id) {
+            persistedRequestId = rpcRes.request_id;
+            await this.syncFromSupabase(lastSyncedUser);
+            const synced = this.getRequestById(persistedRequestId);
+            if (synced) return synced;
+            persistedRequest = {
+              ...newReq,
+              id: rpcRes.request_id,
+              request_code: rpcRes.request_code || newReq.request_code,
+            };
+            return persistedRequest;
+          }
+        }
+
         const { data: insertedReq } = await supabase
           .from('blood_requests')
           .insert({
@@ -261,6 +467,7 @@ export const dataService = {
 
         if (insertedReq?.id) {
           persistedRequestId = insertedReq.id;
+          persistedRequest = { ...newReq, id: insertedReq.id };
         }
       } catch (err) {
         console.warn('Supabase request insert fallback:', err);
@@ -318,7 +525,7 @@ export const dataService = {
     });
 
     notifyDataChanged();
-    return newReq;
+    return persistedRequest;
   },
 
   async updateRequest(
@@ -330,8 +537,20 @@ export const dataService = {
     const updated = all.map((r) => (r.id === requestId ? { ...r, ...updates, updated_at: new Date().toISOString() } : r));
     appStorage.setRequests(updated);
 
-    if (isSupabaseConfigured) {
+    if (isSupabaseConfigured && isUuid(requestId)) {
       try {
+        if (updates.status) {
+          const { data: rpcRes, error: rpcErr } = await supabase.rpc('transition_blood_request_status', {
+            p_request_id: requestId,
+            p_new_status: updates.status,
+            p_reason: `Updated by ${actorName}`,
+            p_units_fulfilled: updates.units_fulfilled ?? null,
+          });
+          if (!rpcErr && rpcRes?.success) {
+            await this.syncFromSupabase(lastSyncedUser);
+            return;
+          }
+        }
         await supabase
           .from('blood_requests')
           .update(updates)
@@ -413,8 +632,17 @@ export const dataService = {
     );
     appStorage.setMatches(updated);
 
-    if (isSupabaseConfigured) {
+    if (isSupabaseConfigured && isUuid(matchId)) {
       try {
+        const { data: rpcRes, error: rpcErr } = await supabase.rpc('respond_to_donor_match_atomic', {
+          p_match_id: matchId,
+          p_response: response,
+          p_notes: null,
+        });
+        if (!rpcErr && rpcRes?.success) {
+          await this.syncFromSupabase(lastSyncedUser);
+          return;
+        }
         await supabase
           .from('donor_matches')
           .update({

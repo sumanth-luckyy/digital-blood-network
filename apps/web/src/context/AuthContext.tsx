@@ -7,6 +7,7 @@ import { dataService } from '../lib/dataService';
 interface AuthContextType {
   user: UserProfile | null;
   donorProfile: DonorProfile | null;
+  userOrganizationId: string | null;
   role: UserRole;
   isDemoMode: boolean;
   isLoading: boolean;
@@ -20,6 +21,8 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (v?: string | null) => Boolean(v && UUID_REGEX.test(v));
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(() => {
@@ -32,6 +35,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
 
   const [donorProfile, setDonorProfile] = useState<DonorProfile | null>(null);
+  const [userOrganizationId, setUserOrganizationId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   // Load donor profile if active user is a donor
@@ -45,43 +49,99 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  // Initial sync from Supabase if online
+  // Initial sync from Supabase if online + Realtime auth listener
   useEffect(() => {
+    let active = true;
+
+    async function loadSessionUser(userId: string, accessToken?: string | null) {
+      if (accessToken) {
+        dataService.setRealtimeAuth(accessToken);
+      }
+
+      const { data: dbProfile } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (!active || !dbProfile) return;
+
+      const mappedUser: UserProfile = {
+        id: dbProfile.id,
+        email: dbProfile.email,
+        full_name: dbProfile.full_name,
+        phone: dbProfile.phone,
+        role: dbProfile.role,
+        is_active: dbProfile.is_active,
+        created_at: dbProfile.created_at,
+      };
+      setUser(mappedUser);
+      localStorage.setItem('bloodlink_active_user_id', mappedUser.id);
+
+      const { data: membership } = await supabase
+        .from('organization_members')
+        .select('organization_id')
+        .eq('user_id', userId)
+        .eq('is_active', true)
+        .limit(1)
+        .maybeSingle();
+
+      if (active) {
+        setUserOrganizationId(membership?.organization_id ?? null);
+      }
+
+      await dataService.syncFromSupabase(mappedUser);
+    }
+
     async function initAuth() {
       if (isSupabaseConfigured) {
         try {
           const { data } = await supabase.auth.getSession();
           if (data.session?.user) {
-            const { data: dbProfile } = await supabase
-              .from('profiles')
-              .select('*')
-              .eq('id', data.session.user.id)
-              .maybeSingle();
-
-            if (dbProfile) {
-              const mappedUser: UserProfile = {
-                id: dbProfile.id,
-                email: dbProfile.email,
-                full_name: dbProfile.full_name,
-                phone: dbProfile.phone,
-                role: dbProfile.role,
-                is_active: dbProfile.is_active,
-                created_at: dbProfile.created_at,
-              };
-              setUser(mappedUser);
-              localStorage.setItem('bloodlink_active_user_id', mappedUser.id);
+            await loadSessionUser(data.session.user.id, data.session.access_token);
+          } else {
+            // In local dev without a Supabase session, preserve Dec 25 Sandbox convenience
+            if (import.meta.env.DEV) {
+              const savedUserId = localStorage.getItem('bloodlink_active_user_id');
+              const profiles = appStorage.getProfiles();
+              const sandboxUser = savedUserId ? profiles.find((p) => p.id === savedUserId && !isUuid(p.id)) : null;
+              if (sandboxUser && active) {
+                setUser(sandboxUser);
+              }
             }
+            await dataService.syncFromSupabase(null);
           }
-          await dataService.syncFromSupabase();
         } catch (e) {
           console.warn('[Supabase Session Init Warning]:', e);
         }
       }
-      refreshDonorProfile();
-      setIsLoading(false);
+      if (active) {
+        refreshDonorProfile();
+        setIsLoading(false);
+      }
     }
 
     initAuth();
+
+    if (!isSupabaseConfigured) return;
+
+    const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (event === 'SIGNED_OUT' || !session?.user) {
+        dataService.setRealtimeAuth(null);
+        setUserOrganizationId(null);
+        void dataService.syncFromSupabase(null);
+        return;
+      }
+      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        void loadSessionUser(session.user.id, session.access_token);
+      }
+    });
+
+    return () => {
+      active = false;
+      authSub.subscription.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -89,19 +149,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [user]);
 
   const switchDemoRole = (targetRole: UserRole) => {
-    if (isSupabaseConfigured) {
-      console.warn('Demo role switching is disabled when connected to Supabase.');
+    // Sandbox role switching is strictly restricted to local development; never allowed in production builds.
+    if (isSupabaseConfigured && !import.meta.env.DEV) {
+      console.warn('Demo role switching is disabled in production when connected to Supabase.');
       return;
+    }
+    if (isSupabaseConfigured && isUuid(user?.id)) {
+      void supabase.auth.signOut();
+      dataService.setRealtimeAuth(null);
     }
     const profiles = appStorage.getProfiles();
     const matched = profiles.find((p) => p.role === targetRole) || profiles[0];
     localStorage.setItem('bloodlink_active_user_id', matched.id);
+    setUserOrganizationId(null);
     setUser(matched);
   };
 
   const login = async (email: string, password: string = 'password123', role?: UserRole): Promise<boolean> => {
     setIsLoading(true);
     try {
+      // Dev-only Quick Demo Sign-In when clicking @bloodlink.demo buttons
+      if (import.meta.env.DEV && email.endsWith('@bloodlink.demo')) {
+        if (isSupabaseConfigured && isUuid(user?.id)) {
+          await supabase.auth.signOut();
+          dataService.setRealtimeAuth(null);
+        }
+        const profiles = appStorage.getProfiles();
+        const matched =
+          profiles.find((p) => p.email.toLowerCase() === email.toLowerCase()) ||
+          (role ? profiles.find((p) => p.role === role) : undefined) ||
+          profiles[3];
+        localStorage.setItem('bloodlink_active_user_id', matched.id);
+        setUserOrganizationId(null);
+        setUser(matched);
+        return true;
+      }
+
       if (isSupabaseConfigured) {
         const { data, error } = await supabase.auth.signInWithPassword({
           email,
@@ -112,6 +195,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           console.warn('Supabase sign-in failed:', error?.message);
           return false;
         }
+
+        dataService.setRealtimeAuth(data.session?.access_token ?? null);
 
         const { data: dbProfile } = await supabase
           .from('profiles')
@@ -134,7 +219,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
         localStorage.setItem('bloodlink_active_user_id', mapped.id);
         setUser(mapped);
-        await dataService.syncFromSupabase();
+
+        const { data: membership } = await supabase
+          .from('organization_members')
+          .select('organization_id')
+          .eq('user_id', data.user.id)
+          .eq('is_active', true)
+          .limit(1)
+          .maybeSingle();
+        setUserOrganizationId(membership?.organization_id ?? null);
+
+        await dataService.syncFromSupabase(mapped);
         return true;
       }
 
@@ -256,8 +351,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = () => {
     if (isSupabaseConfigured) {
       supabase.auth.signOut().catch(console.error);
+      dataService.setRealtimeAuth(null);
     }
     localStorage.removeItem('bloodlink_active_user_id');
+    setUserOrganizationId(null);
     setUser(null);
     setDonorProfile(null);
   };
@@ -316,8 +413,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         user,
         donorProfile,
+        userOrganizationId,
         role: user?.role || 'donor',
-        isDemoMode: !isSupabaseConfigured,
+        isDemoMode: !isSupabaseConfigured || (import.meta.env.DEV && !isUuid(user?.id)),
         isLoading,
         login,
         register,

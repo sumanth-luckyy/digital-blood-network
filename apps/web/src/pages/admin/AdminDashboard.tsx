@@ -19,6 +19,7 @@ import { Badge } from '../../components/common/Badge';
 import { appStorage } from '../../lib/storage';
 
 import { dataService, subscribeToDataChanges } from '../../lib/dataService';
+import { RequestStatus } from '../../types';
 
 export const AdminDashboard: React.FC = () => {
   const [orgs, setOrgs] = React.useState(() => appStorage.getOrganizations());
@@ -45,6 +46,21 @@ export const AdminDashboard: React.FC = () => {
   const totalStockUnits = stock.reduce((acc, curr) => acc + curr.units_available, 0);
   const successfulMatches = matches.filter((m) => m.outreach_status === 'accepted').length;
   const criticalShortages = stock.filter((b) => b.units_available <= 2 && b.status === 'available').length;
+  const [updatingReqId, setUpdatingReqId] = React.useState<string | null>(null);
+
+  const handleRequestStatus = async (reqId: string, status: RequestStatus, unitsFulfilled?: number) => {
+    setUpdatingReqId(reqId);
+    await dataService.updateRequest(
+      reqId,
+      {
+        status,
+        ...(status === 'matching' ? { verification_status: 'verified' } : {}),
+        ...(unitsFulfilled !== undefined ? { units_fulfilled: unitsFulfilled } : {}),
+      },
+      'Platform Admin'
+    );
+    setUpdatingReqId(null);
+  };
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
@@ -168,6 +184,94 @@ export const AdminDashboard: React.FC = () => {
           </span>
         </Card>
       </div>
+
+      {/* Live Emergency Blood Requests */}
+      <Card className="overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              Live Emergency Blood Requests ({requests.length})
+            </h2>
+            <p className="text-xs text-slate-500">
+              Real-time synchronized feed from patient and hospital submissions.
+            </p>
+          </div>
+          <span className="text-xs font-semibold text-slate-500">
+            {activeRequests.length} Active
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider border-b border-slate-200">
+              <tr>
+                <th className="py-3 px-6">Reference</th>
+                <th className="py-3 px-6">Patient</th>
+                <th className="py-3 px-6">Blood &amp; Units</th>
+                <th className="py-3 px-6">Hospital</th>
+                <th className="py-3 px-6">Urgency</th>
+                <th className="py-3 px-6">Status</th>
+                <th className="py-3 px-6 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {requests.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-slate-400">
+                    No blood requests recorded yet.
+                  </td>
+                </tr>
+              ) : (
+                requests.slice(0, 15).map((req) => {
+                  const isTerminal = ['fulfilled', 'cancelled', 'expired'].includes(req.status);
+                  const isBusy = updatingReqId === req.id;
+                  return (
+                    <tr key={req.id} className="hover:bg-slate-50/60">
+                      <td className="py-3 px-6 font-mono font-bold text-slate-900">{req.request_code}</td>
+                      <td className="py-3 px-6 font-semibold text-slate-800">{req.patient_name}</td>
+                      <td className="py-3 px-6">
+                        <span className="px-2 py-0.5 rounded font-black bg-red-100 text-[#C62828] mr-1.5">
+                          {req.blood_group}
+                        </span>
+                        <span>{req.units_fulfilled}/{req.units_needed}u {req.blood_component}</span>
+                      </td>
+                      <td className="py-3 px-6 text-slate-600">{req.hospital_name} ({req.city})</td>
+                      <td className="py-3 px-6"><Badge urgency={req.urgency}>{req.urgency}</Badge></td>
+                      <td className="py-3 px-6"><Badge status={req.status}>{req.status.replace(/_/g, ' ')}</Badge></td>
+                      <td className="py-3 px-6 text-right">
+                        <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                          {!isTerminal && req.verification_status === 'pending' && (
+                            <Button
+                              size="sm"
+                              variant="success"
+                              isLoading={isBusy}
+                              onClick={() => handleRequestStatus(req.id, 'matching')}
+                            >
+                              Verify &amp; Match
+                            </Button>
+                          )}
+                          {!isTerminal && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              isLoading={isBusy}
+                              onClick={() => handleRequestStatus(req.id, 'fulfilled', req.units_needed)}
+                            >
+                              Fulfill
+                            </Button>
+                          )}
+                          <Link to={`/hospital/requests/${req.id}`}>
+                            <Button size="sm" variant="outline">View</Button>
+                          </Link>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
 
       {/* Main Grid: Pending Orgs & Security Logs */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
