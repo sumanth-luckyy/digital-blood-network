@@ -56,10 +56,23 @@ export const RegisterPage: React.FC = () => {
 
   const onSubmit = async (data: RegisterFormData) => {
     setRegisterError('');
-    const safeRole: UserRole = data.role as UserRole;
-    const ok = await authRegister(data.fullName, data.email, safeRole, data.bloodGroup, data.password);
+    const safeRole: UserRole =
+      !import.meta.env.DEV && data.role !== 'donor' && data.role !== 'patient'
+        ? 'donor'
+        : (data.role as UserRole);
+    const ok = await authRegister(data.fullName, data.email, safeRole, data.bloodGroup, data.password, {
+      city: data.city,
+      phone: data.contactPhone,
+      consentAlerts: data.consentAlerts,
+      consentLocation: data.consentLocation,
+    });
     if (!ok) {
-      setRegisterError('Registration failed. Please check if the email is already registered or verify your email confirmation settings.');
+      const detailed = localStorage.getItem('bloodlink_auth_error');
+      localStorage.removeItem('bloodlink_auth_error');
+      setRegisterError(
+        detailed ||
+          'Registration failed. Please check if the email is already registered.'
+      );
       return;
     }
 
@@ -124,7 +137,7 @@ export const RegisterPage: React.FC = () => {
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
                 I am registering as:
               </label>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <div className={`grid grid-cols-2 ${import.meta.env.DEV ? 'sm:grid-cols-5' : 'sm:grid-cols-2'} gap-2`}>
                 <button
                   type="button"
                   onClick={() => handleRoleChange('donor')}
@@ -151,6 +164,8 @@ export const RegisterPage: React.FC = () => {
                   <span>Requester</span>
                 </button>
 
+                {import.meta.env.DEV && (
+                  <>
                 <button
                   type="button"
                   onClick={() => handleRoleChange('hospital_staff')}
@@ -189,7 +204,14 @@ export const RegisterPage: React.FC = () => {
                   <ShieldCheck className="h-4 w-4" />
                   <span>Admin</span>
                 </button>
+                  </>
+                )}
               </div>
+              {!import.meta.env.DEV && (
+                <p className="text-[11px] text-slate-500 mt-2">
+                  Hospital, Blood Bank, and Administrator accounts are provisioned by authorized platform administrators.
+                </p>
+              )}
             </div>
 
             {/* Common Inputs */}

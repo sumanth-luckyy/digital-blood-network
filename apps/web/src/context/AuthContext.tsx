@@ -12,7 +12,14 @@ interface AuthContextType {
   isDemoMode: boolean;
   isLoading: boolean;
   login: (email: string, password?: string, role?: UserRole) => Promise<boolean>;
-  register: (name: string, email: string, role: UserRole, bloodGroup?: string, password?: string) => Promise<boolean>;
+  register: (
+    name: string,
+    email: string,
+    role: UserRole,
+    bloodGroup?: string,
+    password?: string,
+    extra?: { city?: string; phone?: string; consentAlerts?: boolean; consentLocation?: boolean }
+  ) => Promise<boolean>;
   logout: () => void;
   switchDemoRole: (role: UserRole) => void;
   updateDonorAvailability: (isAvailable: boolean) => Promise<void>;
@@ -263,21 +270,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     email: string,
     role: UserRole,
     bloodGroup?: string,
-    password: string = 'password123'
+    password: string = 'password123',
+    extra?: { city?: string; phone?: string; consentAlerts?: boolean; consentLocation?: boolean }
   ): Promise<boolean> => {
     setIsLoading(true);
     try {
       let createdUserId = `user-${Date.now()}`;
       const safeSignupRole: UserRole =
         isSupabaseConfigured && role !== 'donor' && role !== 'patient' ? 'donor' : role;
+      const city = extra?.city?.trim() || 'Hyderabad';
+      const phone = extra?.phone?.trim() || null;
+      const consentAlerts = extra?.consentAlerts ?? true;
+      const consentLocation = extra?.consentLocation ?? true;
 
       if (isSupabaseConfigured) {
         const { data, error } = await supabase.auth.signUp({
-          email,
+          email: email.trim().toLowerCase(),
           password,
           options: {
             data: {
-              full_name: name,
+              full_name: name.trim(),
               role: safeSignupRole,
               blood_group: bloodGroup,
             },
@@ -286,33 +298,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         if (error || !data.user) {
           console.warn('Supabase sign-up failed:', error?.message);
+          localStorage.setItem('bloodlink_auth_error', error?.message || 'Registration failed.');
           return false;
         }
 
+        if (!data.session) {
+          console.warn('Supabase sign-up returned no active session (email confirmation enabled).');
+          localStorage.setItem(
+            'bloodlink_auth_error',
+            'Email confirmation is enabled in Supabase Auth. Disable "Confirm email" in Supabase Dashboard → Authentication → Providers → Email for instant login.'
+          );
+          return false;
+        }
+
+        localStorage.removeItem('bloodlink_auth_error');
+        dataService.setRealtimeAuth(data.session.access_token);
         createdUserId = data.user.id;
+
         await supabase.from('profiles').upsert({
           id: createdUserId,
-          email,
-          full_name: name,
+          email: email.trim().toLowerCase(),
+          full_name: name.trim(),
+          phone,
           role: safeSignupRole,
           is_active: true,
         });
 
         if (safeSignupRole === 'donor') {
-          await supabase.from('donor_profiles').upsert({
-            user_id: createdUserId,
-            blood_group: bloodGroup || 'O+',
-            city: 'Hyderabad',
-            travel_radius_km: 25,
-            is_available: true,
-          });
+          await supabase.from('donor_profiles').upsert(
+            {
+              user_id: createdUserId,
+              blood_group: bloodGroup || 'O+',
+              city,
+              travel_radius_km: 25,
+              is_available: true,
+              consent_emergency_alerts: consentAlerts,
+              consent_share_approx_location: consentLocation,
+            },
+            { onConflict: 'user_id' }
+          );
         }
       }
 
       const newProfile: UserProfile = {
         id: createdUserId,
-        email,
-        full_name: name,
+        email: email.trim().toLowerCase(),
+        full_name: name.trim(),
+        phone: phone || undefined,
         role: safeSignupRole,
         is_active: true,
         created_at: new Date().toISOString(),
@@ -327,16 +359,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const newDonor: DonorProfile = {
           id: `donor-${Date.now()}`,
           user_id: createdUserId,
-          donor_name: name,
+          donor_name: name.trim(),
           blood_group: (bloodGroup as any) || 'O+',
-          city: 'Hyderabad',
-          area: 'Banjara Hills',
-          latitude: 17.418,
-          longitude: 78.435,
+          city,
+          area: '',
+          latitude: undefined,
+          longitude: undefined,
           travel_radius_km: 25,
           is_available: true,
-          consent_emergency_alerts: true,
-          consent_share_approx_location: true,
+          consent_emergency_alerts: consentAlerts,
+          consent_share_approx_location: consentLocation,
           total_donations: 0,
           reward_points: 100,
           badges: [{ name: 'Welcome Lifesaver', tier: 'bronze', icon: 'heart' }],
@@ -346,7 +378,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       localStorage.setItem('bloodlink_active_user_id', createdUserId);
+      localStorage.setItem('bloodlink_active_user_role', safeSignupRole);
+      setUserOrganizationId(null);
       setUser(newProfile);
+      if (isSupabaseConfigured) {
+        await dataService.syncFromSupabase(newProfile);
+      }
       return true;
     } finally {
       setIsLoading(false);
