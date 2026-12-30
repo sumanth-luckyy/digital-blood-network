@@ -197,27 +197,102 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (isSupabaseConfigured) {
+        const normalizedEmail = email.trim().toLowerCase();
         const { data, error } = await supabase.auth.signInWithPassword({
-          email,
+          email: normalizedEmail,
           password,
         });
 
         if (error || !data?.user) {
-          console.warn('Supabase sign-in failed:', error?.message);
+          const errInfo = {
+            name: error?.name || 'AuthError',
+            message: error?.message || 'No user returned',
+            status: error?.status ?? null,
+          };
+          console.warn('Supabase sign-in failed:', errInfo);
+
+          const msgLower = errInfo.message.toLowerCase();
+          let friendly = errInfo.message;
+          if (msgLower.includes('email not confirmed')) {
+            friendly =
+              'Email not confirmed. Confirm your email or disable "Confirm email" in Supabase Dashboard → Authentication → Providers → Email.';
+          } else if (msgLower.includes('invalid login credentials')) {
+            friendly =
+              'Invalid email or password. Verify this account exists in Supabase Authentication → Users for the configured project.';
+          } else if (msgLower.includes('failed to fetch') || msgLower.includes('network')) {
+            friendly =
+              'Network error reaching Supabase Auth. Verify VITE_SUPABASE_URL and your internet connection.';
+          } else if (errInfo.status === 401 || msgLower.includes('api key')) {
+            friendly =
+              'Supabase project key rejected (401). Verify VITE_SUPABASE_ANON_KEY in your environment settings.';
+          }
+          localStorage.setItem('bloodlink_auth_error', friendly);
           return false;
         }
 
         dataService.setRealtimeAuth(data.session?.access_token ?? null);
 
-        const { data: dbProfile } = await supabase
+        let { data: dbProfile, error: profileErr } = await supabase
           .from('profiles')
           .select('*')
           .eq('id', data.user.id)
           .maybeSingle();
 
-        if (!dbProfile) {
+        if (profileErr) {
+          console.warn('Supabase profile lookup failed:', {
+            code: profileErr.code,
+            message: profileErr.message,
+          });
+          localStorage.setItem(
+            'bloodlink_auth_error',
+            `Signed in, but profile lookup failed: ${profileErr.message}`
+          );
           return false;
         }
+
+        // If user exists in Supabase Auth (e.g. created in Dashboard) without a profiles row yet,
+        // provision only a non-privileged donor/patient profile — never admin/staff roles.
+        if (!dbProfile) {
+          const metaRole = data.user.user_metadata?.role;
+          const safeDefaultRole: UserRole = metaRole === 'patient' ? 'patient' : 'donor';
+          const fallbackName =
+            data.user.user_metadata?.full_name ||
+            normalizedEmail.split('@')[0] ||
+            'BloodLink User';
+
+          const { data: createdProfile, error: createProfErr } = await supabase
+            .from('profiles')
+            .upsert({
+              id: data.user.id,
+              email: data.user.email || normalizedEmail,
+              full_name: fallbackName,
+              role: safeDefaultRole,
+              is_active: true,
+            })
+            .select('*')
+            .maybeSingle();
+
+          if (createProfErr || !createdProfile) {
+            localStorage.setItem(
+              'bloodlink_auth_error',
+              `Signed in to Supabase Auth, but profile record is missing or blocked by RLS (${createProfErr?.message || 'no profile row'}).`
+            );
+            return false;
+          }
+          dbProfile = createdProfile;
+        }
+
+        if (!dbProfile.is_active) {
+          await supabase.auth.signOut();
+          dataService.setRealtimeAuth(null);
+          localStorage.setItem(
+            'bloodlink_auth_error',
+            'Your account has been suspended by a platform administrator.'
+          );
+          return false;
+        }
+
+        localStorage.removeItem('bloodlink_auth_error');
 
         const mapped: UserProfile = {
           id: dbProfile.id,
@@ -232,14 +307,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         localStorage.setItem('bloodlink_active_user_role', mapped.role);
         setUser(mapped);
 
-        const { data: membership } = await supabase
-          .from('organization_members')
-          .select('organization_id')
-          .eq('user_id', data.user.id)
-          .eq('is_active', true)
-          .limit(1)
-          .maybeSingle();
-        setUserOrganizationId(membership?.organization_id ?? null);
+        try {
+          const { data: membership } = await supabase
+            .from('organization_members')
+            .select('organization_id')
+            .eq('user_id', data.user.id)
+            .eq('is_active', true)
+            .limit(1)
+            .maybeSingle();
+          setUserOrganizationId(membership?.organization_id ?? null);
+        } catch {
+          setUserOrganizationId(null);
+        }
 
         await dataService.syncFromSupabase(mapped);
         return true;

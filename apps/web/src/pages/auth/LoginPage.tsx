@@ -22,7 +22,9 @@ export const LoginPage: React.FC = () => {
     try {
       const ok = await login(email, password);
       if (!ok) {
-        setErrorMsg('Invalid email or password. Please check your Supabase credentials.');
+        const detailed = localStorage.getItem('bloodlink_auth_error');
+        localStorage.removeItem('bloodlink_auth_error');
+        setErrorMsg(detailed || 'Invalid email or password. Please check your Supabase credentials.');
         return;
       }
       const actualRole = localStorage.getItem('bloodlink_active_user_role');
