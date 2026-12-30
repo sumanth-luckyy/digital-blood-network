@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { UserProfile, UserRole, DonorProfile } from '../types';
 import { appStorage, INITIAL_PROFILES } from '../lib/storage';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { dataService } from '../lib/dataService';
+import { dataService, subscribeToDataChanges } from '../lib/dataService';
 
 interface AuthContextType {
   user: UserProfile | null;
@@ -77,6 +77,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
       setUser(mappedUser);
       localStorage.setItem('bloodlink_active_user_id', mappedUser.id);
+      localStorage.setItem('bloodlink_active_user_role', mappedUser.role);
 
       const { data: membership } = await supabase
         .from('organization_members')
@@ -146,6 +147,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     refreshDonorProfile();
+    return subscribeToDataChanges(() => {
+      refreshDonorProfile();
+    });
   }, [user]);
 
   const switchDemoRole = (targetRole: UserRole) => {
@@ -218,6 +222,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           created_at: dbProfile.created_at,
         };
         localStorage.setItem('bloodlink_active_user_id', mapped.id);
+        localStorage.setItem('bloodlink_active_user_role', mapped.role);
         setUser(mapped);
 
         const { data: membership } = await supabase
@@ -354,6 +359,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       dataService.setRealtimeAuth(null);
     }
     localStorage.removeItem('bloodlink_active_user_id');
+    localStorage.removeItem('bloodlink_active_user_role');
     setUserOrganizationId(null);
     setUser(null);
     setDonorProfile(null);

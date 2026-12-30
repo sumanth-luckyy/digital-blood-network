@@ -39,6 +39,11 @@ const getEnv = (key) => process.env[key] || testLocalEnv[key] || webEnv[key];
 const SUPABASE_URL = getEnv('SUPABASE_URL') || getEnv('VITE_SUPABASE_URL');
 const SUPABASE_ANON_KEY = getEnv('SUPABASE_ANON_KEY') || getEnv('VITE_SUPABASE_ANON_KEY');
 
+if (process.env.NODE_ENV === 'production' || getEnv('ALLOW_E2E_WRITE') !== 'true') {
+  console.error('Safety guard: set ALLOW_E2E_WRITE=true (and never NODE_ENV=production) in an isolated test environment to run E2E writes.');
+  process.exit(2);
+}
+
 const required = [
   'TEST_PATIENT_EMAIL',
   'TEST_PATIENT_PASSWORD',
@@ -122,6 +127,8 @@ async function main() {
     subscribe(patient.client, 'md-patient-req', 'blood_requests', patientReqs),
   ]);
 
+  let createdReqId = null;
+
   try {
     const { data: createRes, error: createErr } = await patient.client.rpc('create_verified_blood_request', {
       p_patient_name: 'Multi-Device E2E Patient',
@@ -142,6 +149,7 @@ async function main() {
       throw new Error(`Patient request creation failed: ${createErr?.message || createRes?.error}`);
     }
     const reqId = createRes.request_id;
+    createdReqId = reqId;
     console.log(`1. PASS: Device A (Patient) created ${createRes.request_code} (${reqId})`);
 
     await waitFor(adminReqs, (e) => e.eventType === 'INSERT' && e.new?.id === reqId, 'Device B Admin INSERT');
@@ -191,6 +199,17 @@ async function main() {
       console.log('10. PASS: Unauthorized user blocked by RLS');
     }
   } finally {
+    if (createdReqId) {
+      try {
+        await patient.client.rpc('transition_blood_request_status', {
+          p_request_id: createdReqId,
+          p_new_status: 'cancelled',
+          p_reason: 'Automated E2E test cleanup',
+        });
+      } catch {
+        // Ignore cleanup errors if already terminal
+      }
+    }
     for (const ch of channels) await ch.unsubscribe();
   }
 }

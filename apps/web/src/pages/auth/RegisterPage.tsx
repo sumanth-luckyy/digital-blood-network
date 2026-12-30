@@ -27,9 +27,10 @@ const registerSchema = z.object({
 type RegisterFormData = z.infer<typeof registerSchema>;
 
 export const RegisterPage: React.FC = () => {
-  const { register: authRegister } = useAuth();
+  const { register: authRegister, isDemoMode } = useAuth();
   const navigate = useNavigate();
   const [selectedRole, setSelectedRole] = useState<UserRole>('donor');
+  const [registerError, setRegisterError] = useState('');
 
   const {
     register,
@@ -54,11 +55,16 @@ export const RegisterPage: React.FC = () => {
   });
 
   const onSubmit = async (data: RegisterFormData) => {
+    setRegisterError('');
     const safeRole: UserRole = data.role as UserRole;
-    await authRegister(data.fullName, data.email, safeRole, data.bloodGroup, data.password);
+    const ok = await authRegister(data.fullName, data.email, safeRole, data.bloodGroup, data.password);
+    if (!ok) {
+      setRegisterError('Registration failed. Please check if the email is already registered or verify your email confirmation settings.');
+      return;
+    }
 
-    // Save organization details if hospital or blood bank
-    if ((safeRole === 'hospital_staff' || safeRole === 'blood_bank_staff') && data.orgName) {
+    // Save local organization details only in local demo mode
+    if (isDemoMode && (safeRole === 'hospital_staff' || safeRole === 'blood_bank_staff') && data.orgName) {
       const orgs = appStorage.getOrganizations();
       orgs.push({
         id: `org-${Date.now()}`,
@@ -78,10 +84,11 @@ export const RegisterPage: React.FC = () => {
       appStorage.setOrganizations(orgs);
     }
 
-    if (safeRole === 'donor') navigate('/donor/dashboard');
-    else if (safeRole === 'patient') navigate('/patient/dashboard');
-    else if (safeRole === 'hospital_staff') navigate('/hospital/dashboard');
-    else if (safeRole === 'blood_bank_staff') navigate('/blood-bank/dashboard');
+    const assignedRole = !isDemoMode && safeRole !== 'donor' && safeRole !== 'patient' ? 'donor' : safeRole;
+    if (assignedRole === 'donor') navigate('/donor/dashboard');
+    else if (assignedRole === 'patient') navigate('/patient/dashboard');
+    else if (assignedRole === 'hospital_staff') navigate('/hospital/dashboard');
+    else if (assignedRole === 'blood_bank_staff') navigate('/blood-bank/dashboard');
     else navigate('/admin/dashboard');
   };
 
@@ -107,6 +114,11 @@ export const RegisterPage: React.FC = () => {
 
         <Card className="p-6 sm:p-8">
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
+            {registerError && (
+              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                {registerError}
+              </div>
+            )}
             {/* Role Selection */}
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">

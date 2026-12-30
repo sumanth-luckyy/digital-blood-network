@@ -10,8 +10,8 @@ export const LoginPage: React.FC = () => {
   const { login } = useAuth();
   const navigate = useNavigate();
 
-  const [email, setEmail] = useState('donor@bloodlink.demo');
-  const [password, setPassword] = useState('password123');
+  const [email, setEmail] = useState(import.meta.env.DEV ? 'donor@bloodlink.demo' : '');
+  const [password, setPassword] = useState(import.meta.env.DEV ? 'password123' : '');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -22,14 +22,14 @@ export const LoginPage: React.FC = () => {
     try {
       const ok = await login(email, password);
       if (!ok) {
-        setErrorMsg('Invalid email or password. For local testing without an account, use Quick Demo Sign-In above.');
+        setErrorMsg('Invalid email or password. Please check your Supabase credentials.');
         return;
       }
-      // Determine destination based on email or default
-      if (email.includes('admin')) navigate('/admin/dashboard');
-      else if (email.includes('hospital')) navigate('/hospital/dashboard');
-      else if (email.includes('bloodbank')) navigate('/blood-bank/dashboard');
-      else if (email.includes('patient')) navigate('/patient/dashboard');
+      const actualRole = localStorage.getItem('bloodlink_active_user_role');
+      if (actualRole === 'admin' || (!actualRole && email.includes('admin'))) navigate('/admin/dashboard');
+      else if (actualRole === 'hospital_staff' || actualRole === 'hospital' || (!actualRole && email.includes('hospital'))) navigate('/hospital/dashboard');
+      else if (actualRole === 'blood_bank_staff' || actualRole === 'blood_bank' || (!actualRole && email.includes('bloodbank'))) navigate('/blood-bank/dashboard');
+      else if (actualRole === 'patient' || (!actualRole && email.includes('patient'))) navigate('/patient/dashboard');
       else navigate('/donor/dashboard');
     } catch (err: any) {
       setErrorMsg(err.message || 'Login failed. Please check credentials.');
@@ -59,7 +59,8 @@ export const LoginPage: React.FC = () => {
           </p>
         </div>
 
-        {/* Demo Fast Login Buttons */}
+        {/* Demo Fast Login Buttons (Local Development Only) */}
+        {import.meta.env.DEV && (
         <div className="bg-slate-100/80 p-4 rounded-xl border border-slate-200 space-y-2">
           <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block text-center">
             ⚡ Quick Demo Sign-In
@@ -116,6 +117,7 @@ export const LoginPage: React.FC = () => {
             <span>Platform Admin Suite</span>
           </button>
         </div>
+        )}
 
         {/* Regular Login Card */}
         <Card className="p-6">
