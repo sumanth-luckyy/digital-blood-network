@@ -166,4 +166,32 @@ describe('DataService and Smart Donor Matching Workflow', () => {
       expect(relatedReq.status).toBe('donor_response_received');
     }
   });
+
+  it('persists verified hospital identity and timestamp on request verification', async () => {
+    const requests = dataService.getRequests();
+    const target = requests[0];
+    expect(target).toBeDefined();
+
+    const verifiedAt = '2026-12-31T08:30:00.000Z';
+    await dataService.updateRequest(
+      target.id,
+      {
+        verification_status: 'verified',
+        status: 'matching',
+        verified_by: 'hosp-user-1',
+        verified_at: verifiedAt,
+        verified_hospital_id: 'org-nims-hyd',
+        verified_hospital_name: "Nizam's Institute of Medical Sciences (NIMS)",
+        verified_hospital_address: 'Punjagutta, Hyderabad, Telangana',
+      },
+      'Dr. Rajesh Rao'
+    );
+
+    const updated = dataService.getRequestById(target.id);
+    expect(updated?.verification_status).toBe('verified');
+    expect(updated?.verified_hospital_id).toBe('org-nims-hyd');
+    expect(updated?.verified_hospital_name).toBe("Nizam's Institute of Medical Sciences (NIMS)");
+    expect(updated?.verified_hospital_address).toBe('Punjagutta, Hyderabad, Telangana');
+    expect(updated?.verified_at).toBe(verifiedAt);
+  });
 });

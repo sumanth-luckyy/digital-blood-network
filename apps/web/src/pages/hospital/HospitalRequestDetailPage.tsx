@@ -23,12 +23,14 @@ import { appStorage } from '../../lib/storage';
 import { dataService, subscribeToDataChanges } from '../../lib/dataService';
 import { requestDonorRanking } from '../../lib/aiServiceClient';
 import { useNotifications } from '../../context/NotificationContext';
+import { useAuth } from '../../context/AuthContext';
 import { BloodRequest, DonorMatch, BloodStockBatch } from '../../types';
 
 export const HospitalRequestDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { dispatchNotification } = useNotifications();
+  const { user, userOrganizationId } = useAuth();
 
   const [request, setRequest] = useState<BloodRequest>(() => {
     return dataService.getRequestById(id || '') || dataService.getRequests()[0];
@@ -82,24 +84,54 @@ export const HospitalRequestDetailPage: React.FC = () => {
     loadRanking();
   }, [request?.id]);
 
-  // Action: Verify Request
+  // Action: Verify Request (captures authenticated hospital identity and timestamp)
   const handleVerify = async () => {
+    if (
+      user?.role !== 'admin' &&
+      userOrganizationId &&
+      request.hospital_id &&
+      userOrganizationId !== request.hospital_id
+    ) {
+      alert('Unauthorized: only the assigned verified hospital or an administrator may verify this request.');
+      return;
+    }
+
+    const orgs = appStorage.getOrganizations();
+    const verifyingOrg =
+      orgs.find((o) => o.id === (userOrganizationId || request.hospital_id)) ||
+      orgs.find((o) => o.type === 'hospital' && o.verification_status === 'verified');
+    const verifiedAt = new Date().toISOString();
+    const verifiedAddress = verifyingOrg
+      ? [verifyingOrg.address, verifyingOrg.city, verifyingOrg.state].filter(Boolean).join(', ')
+      : undefined;
+    const actorName = user?.full_name || 'Hospital Coordinator';
+
     await dataService.updateRequest(
       request.id,
       {
         verification_status: 'verified',
         status: 'matching',
-        verified_at: new Date().toISOString(),
+        verified_by: user?.id,
+        verified_at: verifiedAt,
+        verified_hospital_id: verifyingOrg?.id || request.hospital_id,
+        verified_hospital_name: verifyingOrg?.name || request.hospital_name,
+        verified_hospital_address: verifiedAddress,
       },
-      'Dr. Rajesh Rao (Hospital Lead)'
+      actorName
     );
     setRequest({
       ...request,
       verification_status: 'verified',
       status: 'matching',
-      verified_at: new Date().toISOString(),
+      verified_by: user?.id,
+      verified_at: verifiedAt,
+      verified_hospital_id: verifyingOrg?.id || request.hospital_id,
+      verified_hospital_name: verifyingOrg?.name || request.hospital_name,
+      verified_hospital_address: verifiedAddress,
     });
-    setActionSuccess('Request verified. Donor matching outreach is now authorized.');
+    setActionSuccess(
+      `Request verified by ${verifyingOrg?.name || request.hospital_name}. Donor matching outreach is now authorized.`
+    );
   };
 
   // Action: Reject Request

@@ -28,17 +28,20 @@ export const DonorInvitationsPage: React.FC = () => {
   const [matches, setMatches] = useState<DonorMatch[]>(() => {
     return dataService.getMatches();
   });
+  const [requests, setRequests] = useState(() => dataService.getRequests());
+  const [organizations, setOrganizations] = useState(() => appStorage.getOrganizations());
 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   React.useEffect(() => {
     const unsub = subscribeToDataChanges(() => {
       setMatches(dataService.getMatches());
+      setRequests(dataService.getRequests());
+      setOrganizations(appStorage.getOrganizations());
     });
     return unsub;
   }, []);
 
-  const requests = dataService.getRequests();
   const scopedMatches = donorProfile
     ? matches.filter((m) => m.donor_id === donorProfile.id)
     : matches;
@@ -83,7 +86,16 @@ export const DonorInvitationsPage: React.FC = () => {
       <div className="space-y-4">
         {scopedMatches.map((match) => {
           const req = requests.find((r) => r.id === match.request_id);
-          const isPending = match.outreach_status === 'sent';
+          const org = req
+            ? organizations.find((o) => o.id === (req.verified_hospital_id || req.hospital_id))
+            : undefined;
+          const verifiedHospitalName =
+            req?.verified_hospital_name || org?.name || req?.hospital_name || 'Unverified Facility';
+          const verifiedHospitalAddress =
+            req?.verified_hospital_address ||
+            (org ? [org.address, org.city, org.state].filter(Boolean).join(', ') : req?.city || '');
+          const isHospitalVerified = req?.verification_status === 'verified';
+          const isPending = match.outreach_status === 'sent' || match.outreach_status === 'queued';
 
           return (
             <Card
@@ -98,11 +110,22 @@ export const DonorInvitationsPage: React.FC = () => {
                     {req?.blood_group || match.donor_blood_group}
                   </span>
                   <div>
-                    <h3 className="font-bold text-slate-900 text-sm">
-                      {req?.hospital_name || 'City Central Trauma Hospital'}
-                    </h3>
-                    <p className="text-[11px] text-slate-400 font-mono">
-                      Ref: {req?.request_code || 'REQ-EMERGENCY'}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="font-bold text-slate-900 text-sm">
+                        Verified By: {verifiedHospitalName}
+                      </h3>
+                      {isHospitalVerified ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                          <ShieldCheck className="h-3 w-3" /> Hospital Verified
+                        </span>
+                      ) : (
+                        <Badge verification={req?.verification_status || 'pending'}>
+                          {req?.verification_status || 'pending'}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500 font-mono">
+                      Ref: {req?.request_code || match.request_id} • Status: {req?.verification_status || 'pending'}
                     </p>
                   </div>
                 </div>
@@ -123,11 +146,36 @@ export const DonorInvitationsPage: React.FC = () => {
                 </div>
               </div>
 
+              {/* Hospital Verification Identity & Details grid */}
+              <div className="bg-emerald-50/60 border border-emerald-200/80 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700">
+                <div className="flex items-center gap-1.5">
+                  <Building2 className="h-4 w-4 text-emerald-700 shrink-0" />
+                  <span>
+                    <strong>Verified By:</strong> {verifiedHospitalName}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Clock className="h-4 w-4 text-emerald-700 shrink-0" />
+                  <span>
+                    <strong>Verified At:</strong>{' '}
+                    {req?.verified_at ? new Date(req.verified_at).toLocaleString() : 'Awaiting hospital timestamp'}
+                  </span>
+                </div>
+                {verifiedHospitalAddress && (
+                  <div className="sm:col-span-2 flex items-center gap-1.5">
+                    <MapPin className="h-4 w-4 text-emerald-700 shrink-0" />
+                    <span>
+                      <strong>Hospital Address:</strong> {verifiedHospitalAddress}
+                    </span>
+                  </div>
+                )}
+              </div>
+
               {/* Details grid */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs text-slate-600">
                 <div className="flex items-center gap-1.5">
                   <MapPin className="h-4 w-4 text-slate-400" />
-                  <span>Distance: ~{match.distance_km || 2.3} km away</span>
+                  <span>Distance: {match.distance_km != null ? `~${match.distance_km} km away` : 'Approx. city match'}</span>
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -137,7 +185,10 @@ export const DonorInvitationsPage: React.FC = () => {
 
                 <div className="flex items-center gap-1.5">
                   <Clock className="h-4 w-4 text-slate-400" />
-                  <span>Needed: Within 6 hours</span>
+                  <span>
+                    Needed:{' '}
+                    {req?.needed_by ? new Date(req.needed_by).toLocaleString() : 'Urgent clinical timeline'}
+                  </span>
                 </div>
               </div>
 
@@ -165,7 +216,12 @@ export const DonorInvitationsPage: React.FC = () => {
 
               {/* Action Buttons */}
               {isPending ? (
-                <div className="flex items-center justify-end gap-3 pt-2">
+                <div className="flex items-center justify-end gap-3 pt-2 flex-wrap">
+                  {!isHospitalVerified && (
+                    <span className="text-[11px] text-amber-700 mr-auto">
+                      Hospital verification required before donor acceptance.
+                    </span>
+                  )}
                   <Button
                     variant="outline"
                     size="sm"
@@ -177,11 +233,12 @@ export const DonorInvitationsPage: React.FC = () => {
                   <Button
                     variant="primary"
                     size="sm"
+                    disabled={!isHospitalVerified}
                     className="font-bold shadow-xs"
                     onClick={() => handleRespond(match.id, 'accepted')}
                     leftIcon={<Check className="h-4 w-4" />}
                   >
-                    Accept & Donate
+                    Accept &amp; Donate
                   </Button>
                 </div>
               ) : (

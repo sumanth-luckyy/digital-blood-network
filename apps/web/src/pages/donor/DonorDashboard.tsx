@@ -14,6 +14,7 @@ import {
   CheckCircle,
   Activity,
   MapPin,
+  Building2,
 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { Badge } from '../../components/common/Badge';
@@ -26,10 +27,14 @@ export const DonorDashboard: React.FC = () => {
   const { user, donorProfile, updateDonorAvailability } = useAuth();
 
   const [matches, setMatches] = React.useState(() => dataService.getMatches());
+  const [requests, setRequests] = React.useState(() => dataService.getRequests());
+  const [organizations, setOrganizations] = React.useState(() => appStorage.getOrganizations());
 
   React.useEffect(() => {
     const unsub = subscribeToDataChanges(() => {
       setMatches(dataService.getMatches());
+      setRequests(dataService.getRequests());
+      setOrganizations(appStorage.getOrganizations());
     });
     return unsub;
   }, []);
@@ -39,6 +44,20 @@ export const DonorDashboard: React.FC = () => {
       (m.donor_id === donorProfile?.id || m.donor_id === 'donor-marcus' || m.donor_id === '20000000-0000-0000-0000-000000000001') &&
       m.outreach_status === 'sent'
   );
+
+  const resolveHospitalIdentity = (reqId: string) => {
+    const req = requests.find((r) => r.id === reqId);
+    const org = req
+      ? organizations.find((o) => o.id === (req.verified_hospital_id || req.hospital_id))
+      : undefined;
+    const hospitalName = req?.verified_hospital_name || org?.name || req?.hospital_name || 'Pending Hospital Verification';
+    const hospitalAddress =
+      req?.verified_hospital_address ||
+      (org ? [org.address, org.city, org.state].filter(Boolean).join(', ') : req?.city || '');
+    return { req, org, hospitalName, hospitalAddress };
+  };
+
+  const leadInvite = pendingInvites[0] ? resolveHospitalIdentity(pendingInvites[0].request_id) : null;
 
   const isAvailable = donorProfile?.is_available ?? true;
 
@@ -105,7 +124,18 @@ export const DonorDashboard: React.FC = () => {
                 </span>
               </div>
               <p className="text-xs text-slate-600 mt-0.5">
-                City Central Trauma Hospital requires {donorProfile?.blood_group || 'O-'} blood units. Distance ~2.3 km away.
+                {leadInvite?.req?.verification_status === 'verified' ? (
+                  <>
+                    Verified By: <strong>{leadInvite.hospitalName}</strong> •{' '}
+                    {leadInvite.req.blood_group} ({leadInvite.req.blood_component})
+                    {pendingInvites[0]?.distance_km != null ? ` • ~${pendingInvites[0].distance_km} km away` : ''}
+                  </>
+                ) : (
+                  <>
+                    {leadInvite?.hospitalName || 'Registered Hospital'} requires{' '}
+                    {leadInvite?.req?.blood_group || donorProfile?.blood_group || 'O-'} blood units.
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -171,6 +201,74 @@ export const DonorDashboard: React.FC = () => {
           </span>
         </Card>
       </div>
+
+      {/* Verified Emergency Requests Visible to Donor */}
+      {pendingInvites.length > 0 && (
+        <Card className="p-6 space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="font-bold text-slate-900 text-sm">Verified Hospital Requests</h3>
+              <p className="text-xs text-slate-500">
+                Hospital verification identity is shown before you accept any request.
+              </p>
+            </div>
+            <Link to="/donor/invitations" className="text-xs font-semibold text-[#C62828] hover:underline">
+              Open Invitations →
+            </Link>
+          </div>
+
+          <div className="space-y-3">
+            {pendingInvites.map((invite) => {
+              const { req, hospitalName, hospitalAddress } = resolveHospitalIdentity(invite.request_id);
+              const isHospitalVerified = req?.verification_status === 'verified';
+              return (
+                <div
+                  key={invite.id}
+                  className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 rounded text-xs font-black bg-red-100 text-[#C62828]">
+                        {req?.blood_group || invite.donor_blood_group}
+                      </span>
+                      <span className="text-xs font-bold text-slate-900 flex items-center gap-1">
+                        <Building2 className="h-3.5 w-3.5 text-slate-500" />
+                        Verified By: {hospitalName}
+                      </span>
+                      {isHospitalVerified ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                          <ShieldCheck className="h-3 w-3" /> Hospital Verified
+                        </span>
+                      ) : (
+                        <Badge verification={req?.verification_status || 'pending'}>
+                          {req?.verification_status || 'pending'}
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+                      {hospitalAddress && (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="h-3 w-3 text-slate-400" /> {hospitalAddress}
+                        </span>
+                      )}
+                      {req?.verified_at && (
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3 w-3 text-slate-400" /> Verified: {new Date(req.verified_at).toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <Link to="/donor/invitations">
+                    <Button size="sm" variant="primary" className="whitespace-nowrap">
+                      Review &amp; Accept →
+                    </Button>
+                  </Link>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
 
       {/* Main Grid: Badges & Quick Navigation */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

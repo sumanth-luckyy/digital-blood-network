@@ -126,6 +126,9 @@ export interface BloodRequest {
   verification_status: 'pending' | 'verified' | 'rejected';
   verified_by?: string;
   verified_at?: string;
+  verified_hospital_id?: string;
+  verified_hospital_name?: string;
+  verified_hospital_address?: string;
   status: RequestStatus;
   created_at: string;
   updated_at: string;
